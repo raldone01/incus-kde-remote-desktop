@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Setup a Fedora Incus container running a headless KDE Plasma Wayland session
-# exposed over RDP (port 3389 by default) via KRdp with dynamic window resizing.
+# exposed over RDP (port 3389 by default) via KRdp with dynamic window resizing,
+# isolated Docker, Vulkan GPU passthrough, optional NVIDIA GPU + CUDA support,
+# and a removable workaround switch for https://github.com/lxc/incus/issues/4543.
 
 CONTAINER_NAME="${CONTAINER_NAME:-fedora-kde-rdp}"
 USERNAME="${USERNAME:-kdeuser}"
@@ -12,7 +14,13 @@ RDP_PORT="${RDP_PORT:-3389}"
 LISTEN_ADDRESS="${LISTEN_ADDRESS:-0.0.0.0}"
 FEDORA_VERSION="${FEDORA_VERSION:-45}"
 PASSWORD_FILE_REL="${PASSWORD_FILE_REL:-.config/krdp/password.txt}"
-ATTACH_GPU=true
+INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
+INSTALL_CUDA="${INSTALL_CUDA:-true}"
+GPU_SPEC="${GPU_SPEC:-auto}"
+GPU_SPECS=()
+# >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
+WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
+# <<< END WORKAROUND: lxc/incus#4543
 RECREATE=false
 
 usage() {
@@ -20,7 +28,8 @@ usage() {
 Usage: $(basename "$0") [options]
 
 Create and configure a Fedora Incus container running a KDE Plasma Wayland
-desktop exposed over RDP (KRdp) with dynamic RDP window resizing.
+desktop exposed over RDP (KRdp) with dynamic window resizing, isolated Docker,
+Vulkan GPU passthrough, and NVIDIA GPU + CUDA support.
 
 Options:
   -n, --name <name>             Incus container name (default: ${CONTAINER_NAME})
@@ -30,18 +39,35 @@ Options:
   -s, --scale <factor>          Wayland display scale factor (default: ${SCALE})
   -p, --port <port>             Host TCP port to expose RDP on (default: ${RDP_PORT})
   -l, --listen-address <addr>   Host bind address for RDP proxy (default: ${LISTEN_ADDRESS})
+      --gpu <spec>              GPU passthrough specification (repeatable; default: auto):
+                                  auto           Pass through host GPU(s); enable NVIDIA runtime if present
+                                  all            Pass through all physical host GPUs
+                                  nvidia         Pass through all NVIDIA GPUs (enables nvidia.runtime)
+                                  nvidia:<sel>   Pass through a specific NVIDIA GPU by index (0, 1, ...),
+                                                 PCI address (0000:01:00.0 / 01:00.0), or UUID (GPU-...)
+                                  pci:<addr>     Pass through GPU at PCI address (e.g. pci:0000:00:04.0)
+                                  id:<N>         Pass through DRM card ID (e.g. id:0, id:1)
+                                  none           Disable GPU passthrough
+      --no-gpu                  Alias for --gpu none
+      --no-docker               Skip installing isolated Docker inside the container
+      --no-cuda                 Skip installing NVIDIA CUDA toolkit inside the container
+      --workaround-incus-4543   Work around lxc/incus#4543 by attaching unix-char devices for
+                                NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
+                                dynamically emits cgroup2 devices.allow across host reboots
       --fedora-version <ver>    Fedora image version from images: remote (default: ${FEDORA_VERSION})
-      --no-gpu                  Do not attach host /dev/dri GPU device to container
       --recreate                Delete existing container with the same name first
   -h, --help                    Show this help message
 
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, RDP_PORT, LISTEN_ADDRESS,
-  FEDORA_VERSION, RDP_PASSWORD (if unset, prompts interactively).
+  FEDORA_VERSION, GPU_SPEC, INSTALL_DOCKER, INSTALL_CUDA, WORKAROUND_INCUS_4543,
+  RDP_PASSWORD (if unset, prompts interactively).
 
 Examples:
   $(basename "$0") -n work-kde -u alice -r hd
   $(basename "$0") -n design-4k -u bob -r 4k -s 2
+  $(basename "$0") -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
+  $(basename "$0") -n dual-gpu -u dev --gpu pci:0000:00:04.0 --gpu nvidia:0
 EOF
 }
 
@@ -57,6 +83,170 @@ err() {
   printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2
   exit 1
 }
+
+normalize_pci_addr() {
+  local raw="$1"
+  raw="${raw,,}"
+  # nvidia-smi prints 8-digit domains like 00000000:01:00.0 -> normalize to 0000:01:00.0
+  if [[ "$raw" =~ ^0000([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  elif [[ "$raw" =~ ^([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  elif [[ "$raw" =~ ^([0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])$ ]]; then
+    printf '0000:%s\n' "${BASH_REMATCH[1]}"
+  else
+    return 1
+  fi
+}
+
+host_has_nvidia_gpu() {
+  if [[ -e /dev/nvidiactl ]]; then
+    return 0
+  fi
+  local dev vendor
+  for dev in /sys/bus/pci/devices/*; do
+    [[ -r "${dev}/vendor" ]] || continue
+    vendor="$(<"${dev}/vendor")"
+    if [[ "${vendor,,}" == "0x10de" ]]; then
+      # Match display/3D/VGA/processing accelerator classes (0x03xxxx)
+      if [[ -r "${dev}/class" ]]; then
+        local cls
+        cls="$(<"${dev}/class")"
+        if [[ "${cls,,}" == 0x03* ]]; then
+          return 0
+        fi
+      fi
+    fi
+  done
+  return 1
+}
+
+pci_addr_is_nvidia() {
+  local pci="$1"
+  local vendor_file="/sys/bus/pci/devices/${pci}/vendor"
+  if [[ -r "$vendor_file" ]]; then
+    local vendor
+    vendor="$(<"$vendor_file")"
+    [[ "${vendor,,}" == "0x10de" ]]
+    return $?
+  fi
+  return 1
+}
+
+resolve_nvidia_selector_to_pci() {
+  local sel="$1"
+  local pci=""
+
+  # Case 1: explicit PCI address (0000:01:00.0 or 01:00.0 or 00000000:01:00.0)
+  if pci="$(normalize_pci_addr "$sel" 2>/dev/null)"; then
+    [[ -d "/sys/bus/pci/devices/${pci}" ]] || err "PCI GPU device '${pci}' not found on host."
+    printf '%s\n' "$pci"
+    return 0
+  fi
+
+  # Case 2: GPU UUID (GPU-...)
+  if [[ "$sel" == GPU-* || "$sel" == MIG-* ]]; then
+    command -v nvidia-smi >/dev/null 2>&1 || err "Cannot resolve NVIDIA GPU UUID '${sel}': 'nvidia-smi' not found on host."
+    local line uuid bus_id
+    while IFS=, read -r uuid bus_id; do
+      uuid="${uuid// /}"
+      bus_id="${bus_id// /}"
+      if [[ "$uuid" == "$sel" ]]; then
+        pci="$(normalize_pci_addr "$bus_id")" || err "Failed to parse PCI bus ID '${bus_id}' from nvidia-smi."
+        printf '%s\n' "$pci"
+        return 0
+      fi
+    done < <(nvidia-smi --query-gpu=uuid,pci.bus_id --format=csv,noheader)
+    err "NVIDIA GPU UUID '${sel}' not found via nvidia-smi."
+  fi
+
+  # Case 3: numeric NVIDIA GPU index (0, 1, ...)
+  if [[ "$sel" =~ ^[0-9]+$ ]]; then
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      local line idx bus_id
+      while IFS=, read -r idx bus_id; do
+        idx="${idx// /}"
+        bus_id="${bus_id// /}"
+        if [[ "$idx" == "$sel" ]]; then
+          pci="$(normalize_pci_addr "$bus_id")" || err "Failed to parse PCI bus ID '${bus_id}' from nvidia-smi."
+          printf '%s\n' "$pci"
+          return 0
+        fi
+      done < <(nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader)
+      err "NVIDIA GPU index '${sel}' not found via nvidia-smi."
+    else
+      # Fallback: enumerate NVIDIA display/3D PCI devices in sorted order
+      local -a nv_pcis=()
+      local dev vendor cls
+      for dev in /sys/bus/pci/devices/*; do
+        [[ -r "${dev}/vendor" && -r "${dev}/class" ]] || continue
+        vendor="$(<"${dev}/vendor")"
+        cls="$(<"${dev}/class")"
+        if [[ "${vendor,,}" == "0x10de" && "${cls,,}" == 0x03* ]]; then
+          nv_pcis+=("$(basename "$dev")")
+        fi
+      done
+      (( ${#nv_pcis[@]} > sel )) || err "NVIDIA GPU index '${sel}' not found on host (found ${#nv_pcis[@]} NVIDIA GPU(s))."
+      printf '%s\n' "${nv_pcis[$sel]}"
+      return 0
+    fi
+  fi
+
+  err "Invalid NVIDIA GPU selector '${sel}'. Use an index (0, 1, ...), PCI address (0000:01:00.0), or UUID (GPU-...)."
+}
+
+# >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
+# Remove this function (along with WORKAROUND_INCUS_4543 option/flag/call site)
+# once your host Incus includes the upstream fix for cgroup2 devices.allow rules
+# on hook-mounted NVIDIA non-card device nodes (nvidiactl, nvidia-uvm, etc.).
+apply_incus_issue_4543_workaround() {
+  local ct="$1"
+
+  if [[ "$NVIDIA_ENABLED" != true ]]; then
+    log "Workaround lxc/incus#4543 skipped: nvidia.runtime is not enabled for this container."
+    return 0
+  fi
+
+  # Attach non-card NVIDIA char devices via Incus unix-char (with non-colliding
+  # container paths and required=false). On every container start (including after
+  # host reboots when dynamic majors like nvidia-uvm change), Incus stat()s each
+  # host node and dynamically generates the matching cgroup2 devices.allow rule,
+  # while nvidia.runtime=true continues mounting the real /dev/nvidia* paths.
+  local -A nv_nodes=(
+    [nvidiactl]="/dev/nvidiactl"
+    [nvidia-uvm]="/dev/nvidia-uvm"
+    [nvidia-uvm-tools]="/dev/nvidia-uvm-tools"
+    [nvidia-modeset]="/dev/nvidia-modeset"
+    [nvidia-cap1]="/dev/nvidia-caps/nvidia-cap1"
+    [nvidia-cap2]="/dev/nvidia-caps/nvidia-cap2"
+  )
+
+  # Also include any additional /dev/nvidia-caps/nvidia-cap* nodes currently on the host
+  local cap_dev cap_name
+  for cap_dev in /dev/nvidia-caps/nvidia-cap*; do
+    [[ -c "$cap_dev" ]] || continue
+    cap_name="$(basename "$cap_dev")"
+    nv_nodes["$cap_name"]="$cap_dev"
+  done
+
+  if [[ ! -c /dev/nvidia-uvm ]]; then
+    warn "Workaround lxc/incus#4543: /dev/nvidia-uvm does not exist on the host yet. Load nvidia_uvm (e.g. 'sudo nvidia-modprobe -u -c=0') before starting CUDA workloads; consider running nvidia-modprobe on host boot before incus-startup.service."
+  fi
+
+  log "Applying workaround for lxc/incus#4543 (attaching dynamic unix-char devices for NVIDIA non-card nodes)..."
+  local key src dev_name
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    src="${nv_nodes[$key]}"
+    dev_name="incus-4543-${key}"
+    incus config device add "$ct" "$dev_name" unix-char \
+      "source=${src}" \
+      "path=/dev/.${dev_name}" \
+      mode=0666 \
+      required=false
+  done < <(printf '%s\n' "${!nv_nodes[@]}" | sort)
+}
+# <<< END WORKAROUND: lxc/incus#4543
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -90,14 +280,34 @@ while [[ $# -gt 0 ]]; do
       LISTEN_ADDRESS="$2"
       shift 2
       ;;
+    --gpu)
+      [[ $# -ge 2 ]] || err "Missing value for $1"
+      IFS=',' read -r -a _split_specs <<< "$2"
+      GPU_SPECS+=("${_split_specs[@]}")
+      shift 2
+      ;;
+    --no-gpu)
+      GPU_SPECS=("none")
+      shift
+      ;;
+    --no-docker)
+      INSTALL_DOCKER=false
+      shift
+      ;;
+    --no-cuda)
+      INSTALL_CUDA=false
+      shift
+      ;;
+    # >>> BEGIN WORKAROUND: lxc/incus#4543
+    --workaround-incus-4543)
+      WORKAROUND_INCUS_4543=true
+      shift
+      ;;
+    # <<< END WORKAROUND: lxc/incus#4543
     --fedora-version)
       [[ $# -ge 2 ]] || err "Missing value for $1"
       FEDORA_VERSION="$2"
       shift 2
-      ;;
-    --no-gpu)
-      ATTACH_GPU=false
-      shift
       ;;
     --recreate)
       RECREATE=true
@@ -112,6 +322,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Default GPU spec from env if no --gpu flag was passed
+if [[ ${#GPU_SPECS[@]} -eq 0 ]]; then
+  IFS=',' read -r -a GPU_SPECS <<< "$GPU_SPEC"
+fi
 
 # Validate inputs
 [[ "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] \
@@ -155,6 +370,95 @@ command -v incus >/dev/null 2>&1 || err "'incus' CLI not found. Install Incus fi
 
 if ! incus info >/dev/null 2>&1; then
   err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
+fi
+
+# Resolve GPU specifications up-front before creating the container so invalid specs fail fast
+RESOLVED_GPU_DEVICES=()
+NVIDIA_ENABLED=false
+
+for spec in "${GPU_SPECS[@]}"; do
+  spec_lc="${spec,,}"
+  case "$spec_lc" in
+    none)
+      RESOLVED_GPU_DEVICES=()
+      NVIDIA_ENABLED=false
+      ;;
+    auto)
+      if host_has_nvidia_gpu; then
+        RESOLVED_GPU_DEVICES+=("gputype=physical mode=0666")
+        NVIDIA_ENABLED=true
+      elif [[ -d /dev/dri ]]; then
+        RESOLVED_GPU_DEVICES+=("gputype=physical mode=0666")
+      else
+        warn "Host /dev/dri and NVIDIA GPU not found; skipping GPU passthrough. KWin Wayland screencasting and hardware Vulkan require a DRM/GPU device."
+      fi
+      ;;
+    all)
+      RESOLVED_GPU_DEVICES+=("gputype=physical mode=0666")
+      if host_has_nvidia_gpu; then
+        NVIDIA_ENABLED=true
+      fi
+      ;;
+    nvidia)
+      host_has_nvidia_gpu || err "No NVIDIA GPU detected on this host (--gpu nvidia)."
+      RESOLVED_GPU_DEVICES+=("gputype=physical vendorid=10de mode=0666")
+      NVIDIA_ENABLED=true
+      ;;
+    nvidia:*)
+      nv_sel="${spec#*:}"
+      [[ -n "$nv_sel" ]] || err "Missing NVIDIA GPU selector in '--gpu ${spec}'."
+      nv_pci="$(resolve_nvidia_selector_to_pci "$nv_sel")"
+      RESOLVED_GPU_DEVICES+=("gputype=physical pci=${nv_pci} mode=0666")
+      NVIDIA_ENABLED=true
+      ;;
+    pci:*)
+      pci_raw="${spec#*:}"
+      pci_addr="$(normalize_pci_addr "$pci_raw")" || err "Invalid PCI address '${pci_raw}' in '--gpu ${spec}'."
+      [[ -d "/sys/bus/pci/devices/${pci_addr}" ]] || err "PCI device '${pci_addr}' not found on host."
+      RESOLVED_GPU_DEVICES+=("gputype=physical pci=${pci_addr} mode=0666")
+      if pci_addr_is_nvidia "$pci_addr"; then
+        NVIDIA_ENABLED=true
+      fi
+      ;;
+    id:*)
+      drm_id="${spec#*:}"
+      [[ "$drm_id" =~ ^[0-9]+$ ]] || err "Invalid DRM card ID '${drm_id}' in '--gpu ${spec}'."
+      RESOLVED_GPU_DEVICES+=("gputype=physical id=${drm_id} mode=0666")
+      if [[ -r "/sys/class/drm/card${drm_id}/device/vendor" ]] && [[ "$(<"/sys/class/drm/card${drm_id}/device/vendor")" == "0x10de" ]]; then
+        NVIDIA_ENABLED=true
+      fi
+      ;;
+    card[0-9]*)
+      drm_id="${spec_lc#card}"
+      [[ "$drm_id" =~ ^[0-9]+$ ]] || err "Invalid DRM card '${spec}'."
+      RESOLVED_GPU_DEVICES+=("gputype=physical id=${drm_id} mode=0666")
+      if [[ -r "/sys/class/drm/card${drm_id}/device/vendor" ]] && [[ "$(<"/sys/class/drm/card${drm_id}/device/vendor")" == "0x10de" ]]; then
+        NVIDIA_ENABLED=true
+      fi
+      ;;
+    *)
+      if [[ "$spec" =~ ^[0-9]+$ ]]; then
+        RESOLVED_GPU_DEVICES+=("gputype=physical id=${spec} mode=0666")
+        if [[ -r "/sys/class/drm/card${spec}/device/vendor" ]] && [[ "$(<"/sys/class/drm/card${spec}/device/vendor")" == "0x10de" ]]; then
+          NVIDIA_ENABLED=true
+        fi
+      elif pci_addr="$(normalize_pci_addr "$spec" 2>/dev/null)"; then
+        [[ -d "/sys/bus/pci/devices/${pci_addr}" ]] || err "PCI device '${pci_addr}' not found on host."
+        RESOLVED_GPU_DEVICES+=("gputype=physical pci=${pci_addr} mode=0666")
+        if pci_addr_is_nvidia "$pci_addr"; then
+          NVIDIA_ENABLED=true
+        fi
+      else
+        err "Unsupported --gpu value '${spec}'. Use auto, all, none, nvidia, nvidia:<idx|pci|uuid>, pci:<addr>, or id:<N>."
+      fi
+      ;;
+  esac
+done
+
+if [[ "$NVIDIA_ENABLED" == true ]]; then
+  if ! command -v nvidia-container-cli >/dev/null 2>&1; then
+    warn "'nvidia-container-cli' was not found on the host. Incus nvidia.runtime=true requires libnvidia-container / nvidia-container-toolkit on the host to inject host NVIDIA driver libraries."
+  fi
 fi
 
 # Check if container already exists
@@ -203,17 +507,45 @@ trap 'rm -f "$TMP_PASS_FILE"' EXIT
 printf '%s\n' "$RDP_PASSWORD" > "$TMP_PASS_FILE"
 unset RDP_PASSWORD
 
-log "Launching Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
-incus launch "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
+log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
+incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
 
-if [[ "$ATTACH_GPU" == true ]]; then
-  if [[ -d /dev/dri ]]; then
-    log "Attaching host GPU (/dev/dri) to container for KWin Wayland OpenGL/EGL compositing..."
-    incus config device add "$CONTAINER_NAME" gpu gpu mode=0666
-  else
-    warn "Host /dev/dri not found; skipping GPU passthrough. KWin Wayland screencasting requires a DRM render node (e.g. a host GPU or the 'vgem' kernel module)."
-  fi
+# Enable nesting and syscall interception for isolated Docker inside the container
+if [[ "$INSTALL_DOCKER" == true ]]; then
+  log "Configuring container nesting and syscall interception for isolated Docker..."
+  incus config set "$CONTAINER_NAME" \
+    security.nesting=true \
+    security.syscalls.intercept.mknod=true \
+    security.syscalls.intercept.setxattr=true
 fi
+
+# Attach GPU device(s) and configure NVIDIA runtime before first boot
+if [[ ${#RESOLVED_GPU_DEVICES[@]} -gt 0 ]]; then
+  gpu_idx=0
+  for gpu_args in "${RESOLVED_GPU_DEVICES[@]}"; do
+    dev_name="gpu${gpu_idx}"
+    log "Attaching GPU device '${dev_name}' (${gpu_args})..."
+    # shellcheck disable=SC2086
+    incus config device add "$CONTAINER_NAME" "$dev_name" gpu $gpu_args
+    gpu_idx=$((gpu_idx + 1))
+  done
+fi
+
+if [[ "$NVIDIA_ENABLED" == true ]]; then
+  log "Enabling Incus NVIDIA userspace runtime (nvidia.runtime=true, nvidia.driver.capabilities=all)..."
+  incus config set "$CONTAINER_NAME" \
+    nvidia.runtime=true \
+    nvidia.driver.capabilities=all
+fi
+
+# >>> BEGIN WORKAROUND: lxc/incus#4543
+if [[ "$WORKAROUND_INCUS_4543" == true ]]; then
+  apply_incus_issue_4543_workaround "$CONTAINER_NAME"
+fi
+# <<< END WORKAROUND: lxc/incus#4543
+
+log "Starting container '${CONTAINER_NAME}'..."
+incus start "$CONTAINER_NAME"
 
 log "Waiting for container networking to come online..."
 NET_READY=false
@@ -226,7 +558,7 @@ for _ in $(seq 1 30); do
 done
 [[ "$NET_READY" == true ]] || err "Container '${CONTAINER_NAME}' did not get internet/DNS connectivity. If using firewalld on Fedora, ensure 'incusbr0' is in the trusted zone."
 
-log "Installing KDE Plasma Wayland, KRdp, PipeWire, and desktop essentials (this may take a few minutes)..."
+log "Installing KDE Plasma Wayland, KRdp, PipeWire, Vulkan, and desktop essentials (this may take a few minutes)..."
 incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False \
   plasma-desktop \
   plasma-workspace \
@@ -239,10 +571,14 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   plasma-pa \
   xorg-x11-server-Xwayland \
   mesa-dri-drivers \
+  mesa-vulkan-drivers \
   mesa-libgbm \
   libglvnd-gles \
   libglvnd-egl \
   libglvnd-glx \
+  vulkan-loader \
+  vulkan-tools \
+  glx-utils \
   plasma-systemsettings \
   kscreen \
   konsole \
@@ -263,15 +599,95 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   openssl \
   passwd \
   procps-ng \
-  which
+  which \
+  curl \
+  ca-certificates
+
+if [[ "$INSTALL_DOCKER" == true ]]; then
+  log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
+  incus exec "$CONTAINER_NAME" -- dnf install -y \
+    moby-engine \
+    docker-cli \
+    docker-compose \
+    docker-buildx \
+    containerd \
+    fuse-overlayfs \
+    iptables-nft
+fi
+
+if [[ "$INSTALL_CUDA" == true ]]; then
+  log "Installing NVIDIA CUDA toolkit inside container (selecting newest Fedora CUDA repo with cuda-toolkit)..."
+  incus exec "$CONTAINER_NAME" -- env FEDORA_VERSION="$FEDORA_VERSION" INSTALL_DOCKER="$INSTALL_DOCKER" NVIDIA_ENABLED="$NVIDIA_ENABLED" bash -s <<'REMOTE_EOF'
+set -euo pipefail
+
+ARCH="$(uname -m)"
+SELECTED_REPO_VER=""
+for ver in $(seq "$FEDORA_VERSION" -1 40); do
+  REPO_URL="https://developer.download.nvidia.com/compute/cuda/repos/fedora${ver}/${ARCH}/cuda-fedora${ver}.repo"
+  if curl -fsI "$REPO_URL" >/dev/null 2>&1; then
+    curl -fsSL "$REPO_URL" -o /etc/yum.repos.d/cuda-fedora.repo
+    if dnf --disablerepo='*' --enablerepo="cuda-fedora${ver}-${ARCH}" list --available cuda-toolkit >/dev/null 2>&1; then
+      SELECTED_REPO_VER="$ver"
+      break
+    fi
+    rm -f /etc/yum.repos.d/cuda-fedora.repo
+  fi
+done
+
+if [[ -z "$SELECTED_REPO_VER" ]]; then
+  echo "ERROR: Could not find an NVIDIA Fedora CUDA repository containing cuda-toolkit." >&2
+  exit 1
+fi
+
+echo "Using NVIDIA CUDA repository: fedora${SELECTED_REPO_VER}/${ARCH}"
+
+# Install cuda-toolkit (NOT the 'cuda' metapackage) so container CUDA libraries/nvcc do not
+# install host kernel nvidia-driver RPMs that conflict with Incus nvidia.runtime=true.
+dnf install -y gcc-c++ make cuda-toolkit
+
+cat <<'EOF' > /etc/profile.d/cuda.sh
+export CUDA_HOME=/usr/local/cuda
+case ":$PATH:" in
+  *":/usr/local/cuda/bin:"*) ;;
+  *) export PATH="/usr/local/cuda/bin:$PATH" ;;
+esac
+EOF
+chmod 644 /etc/profile.d/cuda.sh
+
+cat <<'EOF' > /etc/ld.so.conf.d/cuda.conf
+/usr/local/cuda/lib64
+EOF
+ldconfig
+
+# Install NVIDIA Container Toolkit inside the container so nested Docker can use --gpus all
+if [[ "$INSTALL_DOCKER" == true ]]; then
+  curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
+    -o /etc/yum.repos.d/nvidia-container-toolkit.repo
+  dnf install -y nvidia-container-toolkit
+  nvidia-ctk runtime configure --runtime=docker
+  # Unprivileged nested containers cannot modify device cgroups inside Docker
+  if [[ -f /etc/nvidia-container-runtime/config.toml ]]; then
+    sed -i 's/^[#[:space:]]*no-cgroups[[:space:]]*=.*/no-cgroups = true/' /etc/nvidia-container-runtime/config.toml
+    grep -q '^no-cgroups = true' /etc/nvidia-container-runtime/config.toml || \
+      sed -i '/^\[nvidia-container-cli\]/a no-cgroups = true' /etc/nvidia-container-runtime/config.toml
+  fi
+fi
+REMOTE_EOF
+fi
 
 log "Creating user '${USERNAME}' and preparing home directories..."
-incus exec "$CONTAINER_NAME" -- env USERNAME="$USERNAME" bash -s <<'REMOTE_EOF'
+incus exec "$CONTAINER_NAME" -- env USERNAME="$USERNAME" INSTALL_DOCKER="$INSTALL_DOCKER" bash -s <<'REMOTE_EOF'
 set -euo pipefail
 if ! id -u "$USERNAME" >/dev/null 2>&1; then
   useradd -m -G wheel "$USERNAME"
 fi
+for grp in video render docker; do
+  if getent group "$grp" >/dev/null 2>&1; then
+    usermod -aG "$grp" "$USERNAME"
+  fi
+done
 mkdir -p "/home/${USERNAME}/.config/krdp" \
+         "/home/${USERNAME}/.config/environment.d" \
          "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d" \
          "/home/${USERNAME}/.local/bin"
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
@@ -281,7 +697,7 @@ log "Storing RDP password in container at '${PASSWORD_FILE}'..."
 incus file push "$TMP_PASS_FILE" "${CONTAINER_NAME}${PASSWORD_FILE}" --mode=0600
 rm -f "$TMP_PASS_FILE"
 
-log "Configuring headless KDE Plasma Wayland and KRdp services..."
+log "Configuring headless KDE Plasma Wayland, KRdp, and Docker services..."
 incus exec "$CONTAINER_NAME" -- env \
   CONTAINER_NAME="$CONTAINER_NAME" \
   USERNAME="$USERNAME" \
@@ -289,6 +705,8 @@ incus exec "$CONTAINER_NAME" -- env \
   WIDTH="$WIDTH" \
   HEIGHT="$HEIGHT" \
   SCALE="$SCALE" \
+  INSTALL_DOCKER="$INSTALL_DOCKER" \
+  INSTALL_CUDA="$INSTALL_CUDA" \
   bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
@@ -299,6 +717,19 @@ chmod 600 "$PASSWORD_FILE"
 RDP_PASS="$(tr -d '\r\n' < "$PASSWORD_FILE")"
 printf '%s:%s\n' "$USERNAME" "$RDP_PASS" | chpasswd
 unset RDP_PASS
+
+# Enable isolated Docker daemon inside the container
+if [[ "$INSTALL_DOCKER" == true ]]; then
+  systemctl enable --now docker.service
+fi
+
+# Expose CUDA PATH/CUDA_HOME inside the Plasma graphical user session
+if [[ "$INSTALL_CUDA" == true ]]; then
+  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/cuda.conf"
+CUDA_HOME=/usr/local/cuda
+PATH=/usr/local/cuda/bin:${PATH}
+EOF
+fi
 
 # Generate a persistent self-signed TLS certificate for KRdp
 if [[ ! -f "/home/${USERNAME}/.config/krdp/tls.crt" || ! -f "/home/${USERNAME}/.config/krdp/tls.key" ]]; then
@@ -332,6 +763,17 @@ TurnOffDisplayWhenIdle=false
 [AC][SuspendAndShutdown]
 AutoSuspendAction=0
 EOF
+
+# Disable floating panel and floating applets ("Floating: Disabled") by default
+# via a one-time Plasma startup update script so users can still change it later.
+mkdir -p /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates
+cat <<'EOF' > /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/99-disable-floating-panels.js
+for (const panel of panels()) {
+    panel.floating = false;
+    panel.floatingApplets = false;
+}
+EOF
+chmod 644 /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/99-disable-floating-panels.js
 
 # Configure KWin Wayland to run with a virtual framebuffer at the requested resolution
 cat <<EOF > "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf"
@@ -448,6 +890,10 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Password file  : ${PASSWORD_FILE} (inside container, mode 0600)
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
   RDP endpoint   : ${LISTEN_ADDRESS}:${RDP_PORT}
+  GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
+  Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
+  CUDA toolkit   : ${INSTALL_CUDA}
+  Incus #4543 WA : ${WORKAROUND_INCUS_4543}
 
 Connect examples:
   # FreeRDP (with dynamic window resizing):
@@ -460,12 +906,9 @@ Connect examples:
   Connect to <host-ip>:${RDP_PORT} with username '${USERNAME}' and enable
   dynamic resolution in your client for automatic window resizing.
 
-Notes:
-  - To change the RDP password later, update '${PASSWORD_FILE}' inside the
-    container and restart krdp-headless.service:
-      incus exec ${CONTAINER_NAME} -- systemctl --user -M ${USERNAME}@ restart krdp-headless.service
-  - If connecting from another machine on a Fedora host with firewalld, open
-    port ${RDP_PORT}/tcp:
-      sudo firewall-cmd --add-port=${RDP_PORT}/tcp --permanent && sudo firewall-cmd --reload
+Quick checks inside the container:
+  incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'vulkaninfo --summary'
+  incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'docker run --rm hello-world'
+  incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'nvcc --version'
 ====================================================================
 EOF

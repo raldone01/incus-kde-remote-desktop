@@ -1,40 +1,102 @@
 # Fedora Incus Remote KDE Plasma Wayland Desktop (RDP)
 
-Provision a Fedora Incus container running a headless KDE Plasma 6 Wayland desktop exposed over the standard RDP port (`3389`) via KDE's native `krdpserver` with dynamic RDP window resizing.
+Provision a Fedora Incus container running a headless KDE Plasma 6 Wayland desktop exposed over RDP (`3389`) via KDE's native `krdpserver` with dynamic window resizing, isolated Docker, hardware Vulkan passthrough, and optional NVIDIA GPU + CUDA support.
 
-## Features
+## Quick Start
 
-- **Configurable container name & username** (`-n/--name`, `-u/--user`, or environment variables)
-- **Wayland KDE Plasma 6 session** running on `kwin_wayland --virtual` with XWayland support
-- **Configurable initial resolution**: HD (`1920x1080`), 4K (`3840x2160`), or any custom `WIDTHxHEIGHT`, plus configurable Wayland scale (`-s/--scale`)
-- **Dynamic window resizing**: Uses `krdpserver --plasma --mode SharedAccess`, exposing RDPEDISP (`DisplayControl`) so KWin resizes the virtual display automatically when the RDP client window is resized
-- **Interactive password prompt stored in the container**: Prompts for the RDP password without echoing it and stores it inside the container at `/home/<username>/.config/krdp/password.txt` (`chmod 600`)
-- **Exposed on standard RDP port (`3389`)**: Attached via an Incus `proxy` device (`0.0.0.0:3389 -> 127.0.0.1:3389`)
-- **Auto-starts on container boot**: Enabled via `loginctl enable-linger` and user systemd units (`plasma-headless-session.service` and `krdp-headless.service`)
+### 1. Set up Incus (if not already installed)
 
-## Prerequisites
+On a Fedora host:
 
-- Incus installed and initialized on the host (`incus` CLI accessible by your user, e.g., member of `incus-admin`)
-- On Fedora hosts using `firewalld`, `incusbr0` must be in the `trusted` zone so containers get DHCP/DNS
-- Host `/dev/dri` GPU render node (automatically attached to the container for KWin OpenGL/EGL compositing and PipeWire screencasting)
+```bash
+sudo dnf install -y incus incus-client
+grep -q '^root:' /etc/subuid || echo 'root:1000000:1000000000' | sudo tee -a /etc/subuid
+grep -q '^root:' /etc/subgid || echo 'root:1000000:1000000000' | sudo tee -a /etc/subgid
+sudo systemctl enable --now incus.socket incus.service
+sudo incus admin init --minimal
+sudo usermod -aG incus-admin "$USER"
 
-## Usage
+# Allow container DHCP/DNS on Fedora's firewalld
+sudo firewall-cmd --zone=trusted --change-interface=incusbr0 --permanent
+sudo firewall-cmd --reload
+
+# Activate the new incus-admin group in your current shell (or log out and back in)
+newgrp incus-admin
+```
+
+### 2. Create a container
 
 ```bash
 # Default: container 'fedora-kde-rdp', user 'kdeuser', HD (1920x1080), port 3389
 ./setup-fedora-kde-rdp.sh
 
-# Custom container name, username, and HD resolution
-./setup-fedora-kde-rdp.sh -n work-kde -u alice -r hd
+# Custom container name, username, and 4K resolution with 2x scaling
+./setup-fedora-kde-rdp.sh -n work-4k -u alice -r 4k -s 2
 
-# 4K resolution (3840x2160) with 2x Wayland scaling
-./setup-fedora-kde-rdp.sh -n design-4k -u bob -r 4k -s 2
+# Specific NVIDIA GPU (index, PCI address, or UUID) with the Incus #4543 workaround
+./setup-fedora-kde-rdp.sh -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
 
-# Show all options
-./setup-fedora-kde-rdp.sh --help
+# Bind RDP to localhost only on the host (ideal when connecting exclusively via SSH tunnel)
+./setup-fedora-kde-rdp.sh -n work-kde -u alice -r hd -l 127.0.0.1
 ```
 
-### Options
+The script will prompt you for the RDP password and store it inside the container at `/home/<username>/.config/krdp/password.txt` (mode `0600`).
+
+### 3. Connect from another machine via SSH tunnel
+
+Forward a local port on your client machine to port `3389` on the Incus host over SSH (no need to expose port `3389` on your firewall):
+
+```bash
+# Linux / macOS / Windows (PowerShell or Git Bash)
+# Uses local port 13389 to avoid conflicting with a local RDP service (e.g., on Windows)
+ssh -N -L 13389:127.0.0.1:3389 <host-user>@<incus-host>
+```
+
+Keep that terminal open while your RDP session is active.
+
+### 4. Open your RDP client
+
+Connect to **`localhost:13389`** using the container `<username>` and the RDP password you set during setup:
+
+- **Remmina (Linux):** Protocol `RDP`, Server `localhost:13389`, enter username/password, and set Resolution to **Use client resolution** (enable dynamic resolution so the Plasma desktop resizes with the window).
+- **KRDC (KDE):** Connect to `rdp://localhost:13389` and enable dynamic resolution in session settings.
+- **FreeRDP (`xfreerdp`):**
+  ```bash
+  xfreerdp /v:127.0.0.1:13389 /u:<username> /dynamic-resolution /cert:tofu
+
+  # If your local FreeRDP build lacks an OpenH264 decoder, add /gfx:progressive:
+  xfreerdp /v:127.0.0.1:13389 /u:<username> /dynamic-resolution /gfx:progressive /cert:tofu
+  ```
+- **Windows Remote Desktop (`mstsc`) / Windows App (macOS):** Connect to `localhost:13389` and accept the self-signed certificate on first login.
+
+### 5. Delete the container
+
+When you no longer need the container, stop and remove it with:
+
+```bash
+incus delete -f <container-name>
+# e.g. for the default container name:
+incus delete -f fedora-kde-rdp
+```
+
+## Features
+
+- **Configurable container name, username, and resolution** (`hd` / `1920x1080`, `4k` / `3840x2160`, or custom `WIDTHxHEIGHT`, plus Wayland scaling)
+- **Dynamic RDP window resizing** via `krdpserver` RDPEDISP (`DisplayControl`)
+- **Standard non-floating KDE Plasma taskbar** (`Floating: Disabled` by default; still customizable later)
+- **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
+- **Hardware Vulkan & GPU passthrough** (`--gpu`) supporting Virtio-GPU Venus, AMD, Intel, and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`)
+- **CUDA toolkit & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
+- **Removable `lxc/incus#4543` workaround switch** (`--workaround-incus-4543`) that survives container restarts and host reboots
+
+## Prerequisites
+
+- Incus installed and initialized on the host (`incus` CLI accessible by your user, e.g., member of `incus-admin`)
+- On Fedora hosts using `firewalld`, `incusbr0` in the `trusted` zone so containers get DHCP/DNS
+- Host `/dev/dri` GPU render node for KWin OpenGL/EGL compositing and hardware Vulkan passthrough
+- On NVIDIA hosts using `--gpu nvidia` / `--gpu nvidia:<sel>`: host NVIDIA driver and `nvidia-container-cli` (`libnvidia-container` / `nvidia-container-toolkit`) installed on the host
+
+## Options
 
 | Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
@@ -44,36 +106,14 @@ Provision a Fedora Incus container running a headless KDE Plasma 6 Wayland deskt
 | `-s, --scale` | `SCALE` | `1` | Wayland display scale factor |
 | `-p, --port` | `RDP_PORT` | `3389` | Host TCP port exposed by the Incus proxy device |
 | `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for the Incus proxy device |
+| `--gpu <spec>` | `GPU_SPEC` | `auto` | Repeatable/comma-separated GPU passthrough: `auto`, `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |
+| `--no-gpu` | — | — | Alias for `--gpu none` |
+| `--no-docker` | `INSTALL_DOCKER=false` | `true` | Skip installing isolated Docker inside the container |
+| `--no-cuda` | `INSTALL_CUDA=false` | `true` | Skip installing NVIDIA CUDA toolkit inside the container |
+| `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
-| `--no-gpu` | — | — | Skip attaching host `/dev/dri` GPU device |
 | `--recreate` | — | — | Delete an existing container with the same name first |
 
-## Connecting via RDP
+## More Documentation
 
-### FreeRDP (`xfreerdp`)
-
-```bash
-# Standard connection with dynamic window resizing
-xfreerdp /v:127.0.0.1:3389 /u:<username> /dynamic-resolution /cert:tofu
-
-# If your local Fedora/FreeRDP client lacks OpenH264 decoding, use progressive GFX:
-xfreerdp /v:127.0.0.1:3389 /u:<username> /dynamic-resolution /gfx:progressive /cert:tofu
-```
-
-### Remmina / KRDC / Windows Remote Desktop
-
-Connect to `<host-ip>:3389` using `<username>` and the RDP password you entered during setup. Enable dynamic resolution in your client settings to have the Plasma desktop automatically match window resizes.
-
-## Managing the Password & Services
-
-The RDP password is stored inside the container at `/home/<username>/.config/krdp/password.txt` (mode `0600`). To change it later, edit that file and restart the KRdp user service:
-
-```bash
-incus exec <container> -- systemctl --user -M <username>@ restart krdp-headless.service
-```
-
-To inspect logs inside the container:
-
-```bash
-incus exec <container> -- journalctl --user -M <username>@ -u plasma-headless-session.service -u krdp-headless.service -f
-```
+See [docs/developer-notes.md](docs/developer-notes.md) for internal architecture details, in-container verification commands (`vulkaninfo`, `docker`, `nvcc`), password/service management, and instructions for removing the `lxc/incus#4543` workaround once patched upstream.
