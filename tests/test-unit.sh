@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SETUP_SCRIPT="${REPO_ROOT}/setup-fedora-kde-rdp.sh"
+
+# shellcheck source=tests/lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+
+# Helper that runs a snippet in a clean subshell with setup-fedora-kde-rdp.sh sourced
+run_sourced() {
+  local code="$1"
+  bash -c "set -euo pipefail; source '${SETUP_SCRIPT}'; ${code}"
+}
+
+section "Syntax & Sourceability"
+
+assert_succeeds "setup-fedora-kde-rdp.sh has valid bash syntax" bash -n "$SETUP_SCRIPT"
+
+# Verify sourcing does not execute main(), does not exit, and preserves caller options
+assert_succeeds "sourcing script does not run main or enable errexit on caller" \
+  bash -c "set +e; source '${SETUP_SCRIPT}'; [[ \$- != *e* ]] && declare -F main >/dev/null && declare -F parse_args >/dev/null && declare -F validate_inputs >/dev/null"
+
+HELP_OUT="$("$SETUP_SCRIPT" --help 2>&1 || true)"
+assert_contains "--help documents --authorized-key" "$HELP_OUT" "--authorized-key"
+assert_contains "--help documents --proxy-rdp-host-port" "$HELP_OUT" "--proxy-rdp-host-port"
+assert_contains "--help documents --proxy-ssh-host-port" "$HELP_OUT" "--proxy-ssh-host-port"
+assert_contains "--help documents --no-dev-tools" "$HELP_OUT" "--no-dev-tools"
+assert_contains "--help documents --no-vscode" "$HELP_OUT" "--no-vscode"
+
+section "PCI Address Normalization"
+
+assert_eq "normalize_pci_addr short BDF" "0000:01:00.0" \
+  "$(run_sourced 'normalize_pci_addr 01:00.0')"
+assert_eq "normalize_pci_addr full BDF" "0000:01:00.0" \
+  "$(run_sourced 'normalize_pci_addr 0000:01:00.0')"
+assert_eq "normalize_pci_addr 8-digit nvidia-smi BDF" "0000:01:00.0" \
+  "$(run_sourced 'normalize_pci_addr 00000000:01:00.0')"
+assert_eq "normalize_pci_addr uppercase normalized to lowercase" "0000:ab:cd.1" \
+  "$(run_sourced 'normalize_pci_addr 0000:AB:CD.1')"
+assert_fails "normalize_pci_addr rejects garbage" \
+  run_sourced 'normalize_pci_addr not-a-pci-addr'
+
+section "CLI Argument Parsing & Defaults"
+
+assert_eq "default flags match expectations" \
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|true|true|true|all|auto|false" \
+  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543"')"
+
+assert_eq "opt-out flags disable optional components" \
+  "false|false|false|false|none|none|true" \
+  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --no-gpu --no-vaapi --workaround-incus-4543; printf "%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543"')"
+
+assert_eq "custom name, user, proxy ports, and repeatable flags" \
+  "devbox|alice|3389|2222|127.0.0.1|2|id:0 id:1" \
+  "$(run_sourced 'parse_args -n devbox -u alice --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222 -l 127.0.0.1 -k k1 -k k2 --gpu id:0,id:1; printf "%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "${#AUTHORIZED_KEY_INPUTS[@]}" "${GPU_SPECS[*]}"')"
+
+assert_fails "parse_args rejects unknown option" \
+  run_sourced 'parse_args --definitely-unknown-flag'
+assert_fails "parse_args rejects missing argument value" \
+  run_sourced 'parse_args --proxy-ssh-host-port'
+
+section "Input & Resolution Validation"
+
+assert_eq "validate_inputs resolves hd preset" "1920x1080" \
+  "$(run_sourced 'parse_args -r hd; validate_inputs; printf "%sx%s" "$WIDTH" "$HEIGHT"')"
+assert_eq "validate_inputs resolves 4k preset" "3840x2160" \
+  "$(run_sourced 'parse_args -r 4k; validate_inputs; printf "%sx%s" "$WIDTH" "$HEIGHT"')"
+assert_eq "validate_inputs resolves custom WIDTHxHEIGHT" "2560x1440" \
+  "$(run_sourced 'parse_args -r 2560x1440; validate_inputs; printf "%sx%s" "$WIDTH" "$HEIGHT"')"
+assert_fails "validate_inputs rejects resolution below 640x480" \
+  run_sourced 'parse_args -r 320x240; validate_inputs'
+assert_fails "validate_inputs rejects invalid resolution string" \
+  run_sourced 'parse_args -r ultrawide; validate_inputs'
+assert_fails "validate_inputs rejects root username" \
+  run_sourced 'parse_args -u root; validate_inputs'
+assert_fails "validate_inputs rejects invalid username" \
+  run_sourced 'parse_args -u InvalidUser; validate_inputs'
+assert_fails "validate_inputs rejects invalid container name" \
+  run_sourced 'parse_args -n -bad-name; validate_inputs'
+assert_fails "validate_inputs rejects invalid scale" \
+  run_sourced 'parse_args -s abc; validate_inputs'
+assert_fails "validate_inputs rejects out-of-range RDP proxy port" \
+  run_sourced 'parse_args --proxy-rdp-host-port 70000; validate_inputs'
+assert_fails "validate_inputs rejects out-of-range SSH proxy port" \
+  run_sourced 'parse_args --proxy-ssh-host-port 0; validate_inputs'
+assert_fails "validate_inputs rejects identical RDP and SSH proxy ports" \
+  run_sourced 'parse_args --proxy-rdp-host-port 3389 --proxy-ssh-host-port 3389; validate_inputs'
+
+section "SSH Authorized Keys Resolution"
+
+TMP_KEY_FILE="$(mktemp)"
+trap 'rm -f "$TMP_KEY_FILE"' EXIT
+cat <<'EOF' > "$TMP_KEY_FILE"
+# comment line
+
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOne user1@host
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQTestKeyTwo user2@host
+EOF
+
+assert_eq "resolve_authorized_keys loads file, literal, options, env, and deduplicates" "4" \
+  "$(SSH_AUTHORIZED_KEYS="ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAITestKeyFour user4@host" \
+    run_sourced "parse_args -k '${TMP_KEY_FILE}' -k 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOne user1@host' -k 'restrict,port-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyThree user3@host'; resolve_authorized_keys; printf '%s' \"\${#RESOLVED_AUTHORIZED_KEYS[@]}\"")"
+
+assert_fails "resolve_authorized_keys rejects missing key file" \
+  run_sourced 'parse_args -k /nonexistent/path/id_ed25519.pub; resolve_authorized_keys'
+assert_fails "resolve_authorized_keys rejects invalid key text" \
+  run_sourced 'parse_args -k "not-a-valid-ssh-key"; resolve_authorized_keys'
+
+section "GPU & VA-API Resolution"
+
+assert_eq "resolve_gpu_specs --no-gpu produces zero devices" "0|false|false" \
+  "$(run_sourced 'parse_args --no-gpu; resolve_gpu_specs; printf "%s|%s|%s" "${#RESOLVED_GPU_DEVICES[@]}" "$NVIDIA_ENABLED" "$ATTACHED_ALL_GPUS"')"
+
+assert_eq "resolve_gpu_specs id:0 attaches DRM card 0" "gputype=physical id=0 mode=0666" \
+  "$(run_sourced 'parse_args --gpu id:0; resolve_gpu_specs; printf "%s" "${RESOLVED_GPU_DEVICES[0]}"')"
+
+assert_fails "resolve_gpu_specs rejects invalid spec" \
+  run_sourced 'parse_args --gpu bogus-gpu; resolve_gpu_specs'
+assert_fails "resolve_gpu_specs rejects missing PCI device" \
+  run_sourced 'parse_args --gpu pci:0000:ff:1f.7; resolve_gpu_specs'
+
+assert_eq "resolve_vaapi_support --no-vaapi disables VA-API" "false|disabled" \
+  "$(run_sourced 'parse_args --no-vaapi; resolve_vaapi_support; printf "%s|%s" "$VAAPI_ENABLED" "$VAAPI_SUMMARY"')"
+
+assert_eq "resolve_vaapi_support detects AMD + Intel + NVIDIA vendors" "true|amd,intel,nvidia-decode" \
+  "$(run_sourced 'ATTACHED_ALL_GPUS=false; ATTACHED_GPU_VENDORS=(0x1002 0x8086 0x10de); VAAPI_SPEC=auto; resolve_vaapi_support; printf "%s|%s" "$VAAPI_ENABLED" "$VAAPI_SUMMARY"')"
+
+assert_fails "resolve_vaapi_support rejects invalid spec" \
+  run_sourced 'VAAPI_SPEC=invalid; resolve_vaapi_support'
+assert_fails "resolve_vaapi_support rejects missing render node" \
+  run_sourced 'VAAPI_SPEC=/dev/dri/renderD999; resolve_vaapi_support'
+
+# Host-hardware-dependent GPU/VA-API unit checks (skipped if host lacks hardware)
+if [[ -d /dev/dri ]] && compgen -G "/dev/dri/renderD*" >/dev/null; then
+  assert_succeeds "resolve_gpu_specs --gpu all succeeds on host with /dev/dri" \
+    run_sourced 'parse_args --gpu all; resolve_gpu_specs; (( ${#RESOLVED_GPU_DEVICES[@]} >= 1 ))'
+else
+  skip "resolve_gpu_specs --gpu all on host /dev/dri" "no /dev/dri/renderD* devices present on host"
+fi
+
+if run_sourced 'host_has_nvidia_gpu'; then
+  assert_eq "resolve_gpu_specs --gpu nvidia enables NVIDIA runtime on host" "true" \
+    "$(run_sourced 'parse_args --gpu nvidia; resolve_gpu_specs; printf "%s" "$NVIDIA_ENABLED"')"
+else
+  skip "resolve_gpu_specs --gpu nvidia on host" "no NVIDIA GPU detected on host"
+fi
+
+section "Static Regression Guards"
+
+SCRIPT_TEXT="$(cat "$SETUP_SCRIPT")"
+assert_not_contains "no legacy password.txt reference" "$SCRIPT_TEXT" "password.txt"
+assert_not_contains "no legacy start-krdp.sh wrapper reference" "$SCRIPT_TEXT" "start-krdp.sh"
+assert_not_contains "no legacy RDP_PASSWORD variable" "$SCRIPT_TEXT" "RDP_PASSWORD"
+assert_contains "KRdp PAM SystemUserEnabled=true configured" "$SCRIPT_TEXT" "SystemUserEnabled=true"
+assert_contains "KRdp systemd drop-in sets NoNewPrivileges=false" "$SCRIPT_TEXT" "NoNewPrivileges=false"
+assert_contains "sshd hardening drop-in uses 10- prefix" "$SCRIPT_TEXT" "/etc/ssh/sshd_config.d/10-hardened.conf"
+assert_contains "sshd disallows root login" "$SCRIPT_TEXT" "PermitRootLogin no"
+assert_contains "sshd disables password auth" "$SCRIPT_TEXT" "PasswordAuthentication no"
+assert_contains "sshd requires publickey auth" "$SCRIPT_TEXT" "AuthenticationMethods publickey"
+assert_contains "openssh-server installed in core packages" "$SCRIPT_TEXT" "openssh-server"
+assert_contains "install_vscode function present" "$SCRIPT_TEXT" "install_vscode()"
+
+print_summary "Unit Tests"

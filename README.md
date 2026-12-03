@@ -1,6 +1,6 @@
 # Fedora Incus Remote KDE Plasma Wayland Desktop (RDP)
 
-Provision a Fedora Incus container running a headless KDE Plasma 6 Wayland desktop exposed over RDP (`3389`) via KDE's native `krdpserver` with dynamic window resizing, isolated Docker, hardware Vulkan passthrough, and optional NVIDIA GPU + CUDA support.
+Provision a Fedora Incus container running a headless KDE Plasma 6 Wayland desktop over RDP (container port `3389` via KDE's native `krdpserver`) and key-only OpenSSH (container port `22`), with optional host port proxying, dynamic window resizing, isolated Docker, hardware Vulkan/VA-API passthrough, dev/build tools, and optional NVIDIA GPU + CUDA support.
 
 ## Quick Start
 
@@ -27,29 +27,38 @@ newgrp incus-admin
 ### 2. Create a container
 
 ```bash
-# Default: container 'fedora-kde-rdp', user 'kdeuser', HD (1920x1080), port 3389
-./setup-fedora-kde-rdp.sh
+# Default: container 'fedora-kde-rdp', user 'kdeuser', HD (1920x1080),
+# RDP on container:3389 and key-only SSH on container:22 (no host ports proxied)
+./setup-fedora-kde-rdp.sh -k ~/.ssh/id_ed25519.pub
 
-# Custom container name, username, and 4K resolution with 2x scaling
-./setup-fedora-kde-rdp.sh -n work-4k -u alice -r 4k -s 2
+# Expose RDP and SSH on host ports and install multiple SSH authorized keys
+./setup-fedora-kde-rdp.sh -n work-4k -u alice -r 4k -s 2 \
+  -k ~/.ssh/id_ed25519.pub \
+  -k "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@laptop" \
+  --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222
 
 # Specific NVIDIA GPU (index, PCI address, or UUID) with the Incus #4543 workaround
-./setup-fedora-kde-rdp.sh -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
+./setup-fedora-kde-rdp.sh -n ml-box -u dev -r 4k -k ~/.ssh/id_ed25519.pub --gpu nvidia:0 --workaround-incus-4543
 
-# Bind RDP to localhost only on the host (ideal when connecting exclusively via SSH tunnel)
-./setup-fedora-kde-rdp.sh -n work-kde -u alice -r hd -l 127.0.0.1
+# Bind optional host proxies to localhost only (ideal when connecting exclusively via SSH tunnel)
+./setup-fedora-kde-rdp.sh -n work-kde -u alice -r hd -k ~/.ssh/id_ed25519.pub \
+  -l 127.0.0.1 --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222
 ```
 
-The script will prompt you for the container user's password (used for both Linux login/`sudo` and RDP via KRdp PAM authentication — no plaintext password file is stored on disk).
+The script will prompt you for the container user's password (used for both Linux login/`sudo` and RDP via KRdp PAM authentication — no plaintext password file is stored on disk). SSH requires public key authentication (`PermitRootLogin no`, password auth disabled).
 
 ### 3. Connect from another machine via SSH tunnel
 
-Forward a local port on your client machine to port `3389` on the Incus host over SSH (no need to expose port `3389` on your firewall):
+Forward a local port on your client machine to the container's RDP port (either via `--proxy-rdp-host-port 3389` on the host, or directly to `<container-ip>:3389` over SSH):
 
 ```bash
 # Linux / macOS / Windows (PowerShell or Git Bash)
 # Uses local port 13389 to avoid conflicting with a local RDP service (e.g., on Windows)
+# If using --proxy-rdp-host-port 3389:
 ssh -N -L 13389:127.0.0.1:3389 <host-user>@<incus-host>
+
+# Or without a host proxy, forward directly to the container's IP:
+ssh -N -L 13389:<container-ip>:3389 <host-user>@<incus-host>
 ```
 
 Keep that terminal open while your RDP session is active.
@@ -82,11 +91,15 @@ incus delete -f fedora-kde-rdp
 ## Features
 
 - **Configurable container name, username, and resolution** (`hd` / `1920x1080`, `4k` / `3840x2160`, or custom `WIDTHxHEIGHT`, plus Wayland scaling)
-- **Dynamic RDP window resizing** via `krdpserver` RDPEDISP (`DisplayControl`)
+- **Dynamic RDP window resizing** via `krdpserver` RDPEDISP (`DisplayControl`), always starting on boot (container port `3389`)
+- **Hardened OpenSSH server (`sshd`)** always starting on boot (container port `22`) with root login disabled, public-key-only auth, and repeatable `-k, --authorized-key` provisioning
+- **Optional host port proxying** via `--proxy-rdp-host-port` and `--proxy-ssh-host-port` (with `-l, --listen-address`)
 - **Standard non-floating KDE Plasma taskbar** (`Floating: Disabled` by default; still customizable later)
 - **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
 - **Hardware Vulkan, VA-API & GPU passthrough** (`--gpu`, `--vaapi`) supporting Virtio-GPU Venus, AMD (`mesa-va-drivers-freeworld`), Intel (`intel-media-driver`), and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`, plus `libva-nvidia-driver`) for KRdp hardware encoding where supported
 - **CUDA toolkit & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
+- **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
+- **Visual Studio Code** (`--no-vscode` to opt out): installed from Microsoft's official Fedora RPM repository
 - **Removable `lxc/incus#4543` workaround switch** (`--workaround-incus-4543`) that survives container restarts and host reboots
 
 ## Prerequisites
@@ -102,16 +115,20 @@ incus delete -f fedora-kde-rdp
 | --- | --- | --- | --- |
 | `-n, --name` | `CONTAINER_NAME` | `fedora-kde-rdp` | Incus container name |
 | `-u, --user` | `USERNAME` | `kdeuser` | Linux and RDP username inside the container |
+| `-k, --authorized-key` | `SSH_AUTHORIZED_KEYS` | *(none)* | Repeatable SSH public key string or path to `.pub`/`authorized_keys` file to install in `~/.ssh/authorized_keys` |
 | `-r, --resolution` | `RESOLUTION` | `hd` | Initial resolution: `hd` (`1920x1080`), `4k` (`3840x2160`), or `WIDTHxHEIGHT` |
 | `-s, --scale` | `SCALE` | `1` | Wayland display scale factor |
-| `-p, --port` | `RDP_PORT` | `3389` | Host TCP port exposed by the Incus proxy device |
-| `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for the Incus proxy device |
+| `--proxy-rdp-host-port` | `PROXY_RDP_HOST_PORT` | *(none)* | Optional host TCP port proxied to container RDP (`3389`) via an Incus proxy device |
+| `--proxy-ssh-host-port` | `PROXY_SSH_HOST_PORT` | *(none)* | Optional host TCP port proxied to container SSH (`22`) via an Incus proxy device |
+| `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for optional host proxy devices |
 | `--gpu <spec>` | `GPU_SPEC` | `all` | Repeatable/comma-separated GPU passthrough: `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |
 | `--no-gpu` | — | — | Alias for `--gpu none` |
 | `--vaapi <spec>` | `VAAPI_SPEC` | `auto` | VA-API hardware video acceleration: `auto` (detect attached host accelerators), `/dev/dri/renderD<N>` (also pass through a specific render node), or `none` |
 | `--no-vaapi` | — | — | Alias for `--vaapi none` |
 | `--no-docker` | `INSTALL_DOCKER=false` | `true` | Skip installing isolated Docker inside the container |
 | `--no-cuda` | `INSTALL_CUDA=false` | `true` | Skip installing NVIDIA CUDA toolkit inside the container |
+| `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, Rust, and standard C/C++ build tools) |
+| `--no-vscode` | `INSTALL_VSCODE=false` | `true` | Skip installing Visual Studio Code inside the container |
 | `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
 | `--recreate` | — | — | Delete an existing container with the same name first |

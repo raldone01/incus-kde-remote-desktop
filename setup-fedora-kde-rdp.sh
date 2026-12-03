@@ -1,78 +1,94 @@
 #!/usr/bin/env bash
-set -euo pipefail
 
 # Setup a Fedora Incus container running a headless KDE Plasma Wayland session
-# exposed over RDP (port 3389 by default) via KRdp (XDG Desktop Portal mode)
-# with dynamic window resizing, isolated Docker, Vulkan/EGL GPU passthrough,
-# optional NVIDIA GPU + CUDA support, and a removable workaround switch for
-# https://github.com/lxc/incus/issues/4543.
+# exposed over RDP (container port 3389) via KRdp (XDG Desktop Portal mode)
+# and key-only OpenSSH (container port 22), with optional host port proxying,
+# dynamic window resizing, isolated Docker, Vulkan/EGL/VA-API GPU passthrough,
+# optional NVIDIA GPU + CUDA support, dev/build tools, VS Code, and a removable
+# workaround switch for https://github.com/lxc/incus/issues/4543.
 
 CONTAINER_NAME="${CONTAINER_NAME:-fedora-kde-rdp}"
 USERNAME="${USERNAME:-kdeuser}"
 RESOLUTION="${RESOLUTION:-hd}"
 SCALE="${SCALE:-1}"
-RDP_PORT="${RDP_PORT:-3389}"
+PROXY_RDP_HOST_PORT="${PROXY_RDP_HOST_PORT:-}"
+PROXY_SSH_HOST_PORT="${PROXY_SSH_HOST_PORT:-}"
 LISTEN_ADDRESS="${LISTEN_ADDRESS:-0.0.0.0}"
 FEDORA_VERSION="${FEDORA_VERSION:-45}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
 INSTALL_CUDA="${INSTALL_CUDA:-true}"
+INSTALL_DEV_TOOLS="${INSTALL_DEV_TOOLS:-true}"
+INSTALL_VSCODE="${INSTALL_VSCODE:-true}"
 GPU_SPEC="${GPU_SPEC:-all}"
 VAAPI_SPEC="${VAAPI_SPEC:-auto}"
 GPU_SPECS=()
+AUTHORIZED_KEY_INPUTS=()
+RESOLVED_AUTHORIZED_KEYS=()
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
 # <<< END WORKAROUND: lxc/incus#4543
 RECREATE=false
 
 usage() {
+  local prog
+  prog="$(basename "${BASH_SOURCE[0]}")"
   cat <<EOF
-Usage: $(basename "$0") [options]
+Usage: ${prog} [options]
 
 Create and configure a Fedora Incus container running a KDE Plasma Wayland
-desktop exposed over RDP (KRdp) with dynamic window resizing, isolated Docker,
-Vulkan/EGL GPU passthrough, and NVIDIA GPU + CUDA support.
+desktop over RDP (KRdp on container port 3389) and key-only SSH (sshd on
+container port 22), with optional host port proxies, dynamic window resizing,
+isolated Docker, Vulkan/EGL/VA-API GPU passthrough, and NVIDIA GPU + CUDA support.
 
 Options:
-  -n, --name <name>             Incus container name (default: ${CONTAINER_NAME})
-  -u, --user <username>         Linux & RDP username inside container (default: ${USERNAME})
-  -r, --resolution <preset>     Initial display resolution: hd (1920x1080),
-                                4k (3840x2160), or WIDTHxHEIGHT (default: ${RESOLUTION})
-  -s, --scale <factor>          Wayland display scale factor (default: ${SCALE})
-  -p, --port <port>             Host TCP port to expose RDP on (default: ${RDP_PORT})
-  -l, --listen-address <addr>   Host bind address for RDP proxy (default: ${LISTEN_ADDRESS})
-      --gpu <spec>              GPU passthrough specification (repeatable; default: all):
-                                  all            Pass through all physical host GPUs
-                                  nvidia         Pass through all NVIDIA GPUs (enables nvidia.runtime)
-                                  nvidia:<sel>   Pass through a specific NVIDIA GPU by index (0, 1, ...),
-                                                 PCI address (0000:01:00.0 / 01:00.0), or UUID (GPU-...)
-                                  pci:<addr>     Pass through GPU at PCI address (e.g. pci:0000:00:04.0)
-                                  id:<N>         Pass through DRM card ID (e.g. id:0, id:1)
-                                  none           Disable GPU passthrough
-      --no-gpu                  Alias for --gpu none
-      --vaapi <spec>            VA-API hardware video acceleration setup (default: auto):
-                                  auto              Install VA-API drivers for detected host accelerators
-                                  /dev/dri/renderD* Also pass through a specific host render node for VA-API
-                                  none              Disable VA-API driver setup
-      --no-vaapi                Alias for --vaapi none
-      --no-docker               Skip installing isolated Docker inside the container
-      --no-cuda                 Skip installing NVIDIA CUDA toolkit inside the container
-      --workaround-incus-4543   Work around lxc/incus#4543 by attaching unix-char devices for
-                                NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
-                                dynamically emits cgroup2 devices.allow across host reboots
-      --fedora-version <ver>    Fedora image version from images: remote (default: ${FEDORA_VERSION})
-      --recreate                Delete existing container with the same name first
-  -h, --help                    Show this help message
+  -n, --name <name>               Incus container name (default: ${CONTAINER_NAME})
+  -u, --user <username>           Linux & RDP username inside container (default: ${USERNAME})
+  -k, --authorized-key <key|file> Add SSH public key (literal key string or path to .pub /
+                                  authorized_keys file) to ~/.ssh/authorized_keys (repeatable)
+  -r, --resolution <preset>       Initial display resolution: hd (1920x1080),
+                                  4k (3840x2160), or WIDTHxHEIGHT (default: ${RESOLUTION})
+  -s, --scale <factor>            Wayland display scale factor (default: ${SCALE})
+      --proxy-rdp-host-port <p>   Optional host TCP port to proxy to container RDP (port 3389)
+      --proxy-ssh-host-port <p>   Optional host TCP port to proxy to container SSH (port 22)
+  -l, --listen-address <addr>     Host bind address for optional host proxies (default: ${LISTEN_ADDRESS})
+      --gpu <spec>                GPU passthrough specification (repeatable; default: all):
+                                    all            Pass through all physical host GPUs
+                                    nvidia         Pass through all NVIDIA GPUs (enables nvidia.runtime)
+                                    nvidia:<sel>   Pass through a specific NVIDIA GPU by index (0, 1, ...),
+                                                   PCI address (0000:01:00.0 / 01:00.0), or UUID (GPU-...)
+                                    pci:<addr>     Pass through GPU at PCI address (e.g. pci:0000:00:04.0)
+                                    id:<N>         Pass through DRM card ID (e.g. id:0, id:1)
+                                    none           Disable GPU passthrough
+      --no-gpu                    Alias for --gpu none
+      --vaapi <spec>              VA-API hardware video acceleration setup (default: auto):
+                                    auto              Install VA-API drivers for detected host accelerators
+                                    /dev/dri/renderD* Also pass through a specific host render node for VA-API
+                                    none              Disable VA-API driver setup
+      --no-vaapi                  Alias for --vaapi none
+      --no-docker                 Skip installing isolated Docker inside the container
+      --no-cuda                   Skip installing NVIDIA CUDA toolkit inside the container
+      --no-dev-tools              Skip installing dev & build tools (ssh-agent, git, fastfetch,
+                                  Rust toolchain, and standard C/C++ build tools)
+      --no-vscode                 Skip installing Visual Studio Code inside the container
+      --workaround-incus-4543     Work around lxc/incus#4543 by attaching unix-char devices for
+                                  NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
+                                  dynamically emits cgroup2 devices.allow across host reboots
+      --fedora-version <ver>      Fedora image version from images: remote (default: ${FEDORA_VERSION})
+      --recreate                  Delete existing container with the same name first
+  -h, --help                      Show this help message
 
 Environment variables:
-  CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, RDP_PORT, LISTEN_ADDRESS,
-  FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC, INSTALL_DOCKER, INSTALL_CUDA,
-  WORKAROUND_INCUS_4543, USER_PASSWORD (if unset, prompts interactively).
+  CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
+  PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
+  INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
+  WORKAROUND_INCUS_4543, SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
+  USER_PASSWORD (if unset, prompts interactively).
 
 Examples:
-  $(basename "$0") -n work-kde -u alice -r hd
-  $(basename "$0") -n design-4k -u bob -r 4k -s 1.5
-  $(basename "$0") -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
-  $(basename "$0") -n dual-gpu -u dev --gpu pci:0000:00:04.0 --gpu nvidia:0
+  ${prog} -n work-kde -u alice -k ~/.ssh/id_ed25519.pub --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222
+  ${prog} -n design-4k -u bob -r 4k -s 1.5 -k ~/.ssh/id_ed25519.pub -k ~/.ssh/work.pub
+  ${prog} -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
+  ${prog} -n dual-gpu -u dev --gpu pci:0000:00:04.0 --gpu nvidia:0
 EOF
 }
 
@@ -414,6 +430,60 @@ prompt_password() {
   done
 }
 
+add_authorized_key_line() {
+  local raw="$1" line existing
+  line="${raw%$'\r'}"
+  # Skip blank lines and comments
+  [[ -z "${line//[[:space:]]/}" || "$line" =~ ^[[:space:]]*# ]] && return 0
+
+  # Validate standard OpenSSH public key line (with optional leading key options)
+  if ! [[ "$line" =~ (^|[[:space:]])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+ ]]; then
+    err "Invalid SSH public key entry: '${line}'"
+  fi
+
+  for existing in "${RESOLVED_AUTHORIZED_KEYS[@]}"; do
+    [[ "$existing" == "$line" ]] && return 0
+  done
+  RESOLVED_AUTHORIZED_KEYS+=("$line")
+}
+
+resolve_authorized_keys() {
+  RESOLVED_AUTHORIZED_KEYS=()
+
+  local -a inputs=()
+  if [[ -n "${SSH_AUTHORIZED_KEYS:-}" ]]; then
+    local env_line
+    while IFS= read -r env_line; do
+      [[ -z "${env_line//[[:space:]]/}" ]] && continue
+      inputs+=("$env_line")
+    done <<< "$SSH_AUTHORIZED_KEYS"
+  fi
+  if [[ ${#AUTHORIZED_KEY_INPUTS[@]} -gt 0 ]]; then
+    inputs+=("${AUTHORIZED_KEY_INPUTS[@]}")
+  fi
+
+  local item file_line before_count
+  for item in "${inputs[@]}"; do
+    if [[ "$item" == "~/"* ]]; then
+      item="${HOME}/${item#~/}"
+    fi
+    if [[ -f "$item" ]]; then
+      [[ -r "$item" ]] || err "Authorized key file is not readable: '${item}'"
+      before_count=${#RESOLVED_AUTHORIZED_KEYS[@]}
+      while IFS= read -r file_line || [[ -n "$file_line" ]]; do
+        add_authorized_key_line "$file_line"
+      done < "$item"
+      if (( ${#RESOLVED_AUTHORIZED_KEYS[@]} == before_count )); then
+        warn "No SSH public keys found in '${item}'."
+      fi
+    elif [[ "$item" != *" "* && ( "$item" == */* || "$item" == *.pub || "$item" == "~"* ) ]]; then
+      err "Authorized key file not found: '${item}'"
+    else
+      add_authorized_key_line "$item"
+    fi
+  done
+}
+
 attach_host_file_if_exists() {
   local ct="$1" dev_name="$2" container_path="$3"
   shift 3
@@ -500,131 +570,191 @@ apply_incus_issue_4543_workaround() {
 }
 # <<< END WORKAROUND: lxc/incus#4543
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    -n|--name)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      CONTAINER_NAME="$2"
-      shift 2
+install_vscode() {
+  local ct="$1"
+  if [[ "$INSTALL_VSCODE" != true ]]; then
+    return 0
+  fi
+
+  log "Installing Visual Studio Code inside container..."
+  incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+rpm --import https://packages.microsoft.com/keys/microsoft.asc
+cat <<'EOF' > /etc/yum.repos.d/vscode.repo
+[code]
+name=Visual Studio Code
+baseurl=https://packages.microsoft.com/yumrepos/vscode
+enabled=1
+autorefresh=1
+type=rpm-md
+gpgcheck=1
+gpgkey=https://packages.microsoft.com/keys/microsoft.asc
+EOF
+dnf install -y code
+REMOTE_EOF
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -n|--name)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        CONTAINER_NAME="$2"
+        shift 2
+        ;;
+      -u|--user)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        USERNAME="$2"
+        shift 2
+        ;;
+      -k|--authorized-key)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        AUTHORIZED_KEY_INPUTS+=("$2")
+        shift 2
+        ;;
+      -r|--resolution)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        RESOLUTION="$2"
+        shift 2
+        ;;
+      -s|--scale)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        SCALE="$2"
+        shift 2
+        ;;
+      --proxy-rdp-host-port)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        PROXY_RDP_HOST_PORT="$2"
+        shift 2
+        ;;
+      --proxy-ssh-host-port)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        PROXY_SSH_HOST_PORT="$2"
+        shift 2
+        ;;
+      -l|--listen-address)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        LISTEN_ADDRESS="$2"
+        shift 2
+        ;;
+      --gpu)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        IFS=',' read -r -a _split_specs <<< "$2"
+        GPU_SPECS+=("${_split_specs[@]}")
+        shift 2
+        ;;
+      --no-gpu)
+        GPU_SPECS=("none")
+        shift
+        ;;
+      --vaapi)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        VAAPI_SPEC="$2"
+        shift 2
+        ;;
+      --no-vaapi)
+        VAAPI_SPEC="none"
+        shift
+        ;;
+      --no-docker)
+        INSTALL_DOCKER=false
+        shift
+        ;;
+      --no-cuda)
+        INSTALL_CUDA=false
+        shift
+        ;;
+      --no-dev-tools)
+        INSTALL_DEV_TOOLS=false
+        shift
+        ;;
+      --no-vscode)
+        INSTALL_VSCODE=false
+        shift
+        ;;
+      # >>> BEGIN WORKAROUND: lxc/incus#4543
+      --workaround-incus-4543)
+        WORKAROUND_INCUS_4543=true
+        shift
+        ;;
+      # <<< END WORKAROUND: lxc/incus#4543
+      --fedora-version)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        FEDORA_VERSION="$2"
+        shift 2
+        ;;
+      --recreate)
+        RECREATE=true
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        err "Unknown option: $1 (use --help for usage)"
+        ;;
+    esac
+  done
+
+  # Default GPU spec from env if no --gpu flag was passed
+  if [[ ${#GPU_SPECS[@]} -eq 0 ]]; then
+    IFS=',' read -r -a GPU_SPECS <<< "$GPU_SPEC"
+  fi
+}
+
+validate_inputs() {
+  [[ "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] \
+    || err "Invalid container name '$CONTAINER_NAME'. Use letters, digits, and hyphens."
+
+  [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
+    || err "Invalid username '$USERNAME'. Use lowercase letters, digits, underscores, or hyphens."
+
+  [[ "$USERNAME" != "root" ]] \
+    || err "Username must be a non-root user."
+
+  if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
+    [[ "$PROXY_RDP_HOST_PORT" =~ ^[0-9]+$ ]] && (( PROXY_RDP_HOST_PORT >= 1 && PROXY_RDP_HOST_PORT <= 65535 )) \
+      || err "Invalid --proxy-rdp-host-port '$PROXY_RDP_HOST_PORT'."
+  fi
+
+  if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
+    [[ "$PROXY_SSH_HOST_PORT" =~ ^[0-9]+$ ]] && (( PROXY_SSH_HOST_PORT >= 1 && PROXY_SSH_HOST_PORT <= 65535 )) \
+      || err "Invalid --proxy-ssh-host-port '$PROXY_SSH_HOST_PORT'."
+  fi
+
+  if [[ -n "$PROXY_RDP_HOST_PORT" && -n "$PROXY_SSH_HOST_PORT" && "$PROXY_RDP_HOST_PORT" == "$PROXY_SSH_HOST_PORT" ]]; then
+    err "--proxy-rdp-host-port and --proxy-ssh-host-port must be different ports (both set to '${PROXY_RDP_HOST_PORT}')."
+  fi
+
+  [[ "$SCALE" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
+    || err "Invalid scale factor '$SCALE'."
+
+  # Parse resolution preset
+  case "${RESOLUTION,,}" in
+    hd|fhd|1080p)
+      WIDTH=1920
+      HEIGHT=1080
       ;;
-    -u|--user)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      USERNAME="$2"
-      shift 2
-      ;;
-    -r|--resolution)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      RESOLUTION="$2"
-      shift 2
-      ;;
-    -s|--scale)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      SCALE="$2"
-      shift 2
-      ;;
-    -p|--port)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      RDP_PORT="$2"
-      shift 2
-      ;;
-    -l|--listen-address)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      LISTEN_ADDRESS="$2"
-      shift 2
-      ;;
-    --gpu)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      IFS=',' read -r -a _split_specs <<< "$2"
-      GPU_SPECS+=("${_split_specs[@]}")
-      shift 2
-      ;;
-    --no-gpu)
-      GPU_SPECS=("none")
-      shift
-      ;;
-    --vaapi)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      VAAPI_SPEC="$2"
-      shift 2
-      ;;
-    --no-vaapi)
-      VAAPI_SPEC="none"
-      shift
-      ;;
-    --no-docker)
-      INSTALL_DOCKER=false
-      shift
-      ;;
-    --no-cuda)
-      INSTALL_CUDA=false
-      shift
-      ;;
-    # >>> BEGIN WORKAROUND: lxc/incus#4543
-    --workaround-incus-4543)
-      WORKAROUND_INCUS_4543=true
-      shift
-      ;;
-    # <<< END WORKAROUND: lxc/incus#4543
-    --fedora-version)
-      [[ $# -ge 2 ]] || err "Missing value for $1"
-      FEDORA_VERSION="$2"
-      shift 2
-      ;;
-    --recreate)
-      RECREATE=true
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
+    4k|uhd|2160p)
+      WIDTH=3840
+      HEIGHT=2160
       ;;
     *)
-      err "Unknown option: $1 (use --help for usage)"
+      if [[ "$RESOLUTION" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+        WIDTH="${BASH_REMATCH[1]}"
+        HEIGHT="${BASH_REMATCH[2]}"
+        (( WIDTH >= 640 && HEIGHT >= 480 )) || err "Resolution must be at least 640x480."
+      else
+        err "Unsupported resolution '$RESOLUTION'. Use 'hd', '4k', or WIDTHxHEIGHT (e.g. 2560x1440)."
+      fi
       ;;
   esac
-done
+}
 
-# Default GPU spec from env if no --gpu flag was passed
-if [[ ${#GPU_SPECS[@]} -eq 0 ]]; then
-  IFS=',' read -r -a GPU_SPECS <<< "$GPU_SPEC"
-fi
-
-# Validate inputs
-[[ "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] \
-  || err "Invalid container name '$CONTAINER_NAME'. Use letters, digits, and hyphens."
-
-[[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
-  || err "Invalid username '$USERNAME'. Use lowercase letters, digits, underscores, or hyphens."
-
-[[ "$USERNAME" != "root" ]] \
-  || err "Username must be a non-root user."
-
-[[ "$RDP_PORT" =~ ^[0-9]+$ ]] && (( RDP_PORT >= 1 && RDP_PORT <= 65535 )) \
-  || err "Invalid RDP port '$RDP_PORT'."
-
-[[ "$SCALE" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
-  || err "Invalid scale factor '$SCALE'."
-
-# Parse resolution preset
-case "${RESOLUTION,,}" in
-  hd|fhd|1080p)
-    WIDTH=1920
-    HEIGHT=1080
-    ;;
-  4k|uhd|2160p)
-    WIDTH=3840
-    HEIGHT=2160
-    ;;
-  *)
-    if [[ "$RESOLUTION" =~ ^([0-9]+)x([0-9]+)$ ]]; then
-      WIDTH="${BASH_REMATCH[1]}"
-      HEIGHT="${BASH_REMATCH[2]}"
-      (( WIDTH >= 640 && HEIGHT >= 480 )) || err "Resolution must be at least 640x480."
-    else
-      err "Unsupported resolution '$RESOLUTION'. Use 'hd', '4k', or WIDTHxHEIGHT (e.g. 2560x1440)."
-    fi
-    ;;
-esac
+main() {
+  parse_args "$@"
+  validate_inputs
 
 # Check Incus availability
 command -v incus >/dev/null 2>&1 || err "'incus' CLI not found. Install Incus first."
@@ -633,9 +763,10 @@ if ! incus info >/dev/null 2>&1; then
   err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
 fi
 
-# Resolve GPU and VA-API specifications up-front so invalid specs fail fast
+# Resolve GPU, VA-API, and SSH authorized key specs up-front so invalid inputs fail fast
 resolve_gpu_specs
 resolve_vaapi_support
+resolve_authorized_keys
 
 if [[ "$NVIDIA_ENABLED" == true ]]; then
   if ! command -v nvidia-container-cli >/dev/null 2>&1; then
@@ -653,11 +784,18 @@ if incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
   fi
 fi
 
-# Warn if host port is already bound
+# Warn if any requested host proxy port is already bound
 if command -v ss >/dev/null 2>&1; then
-  if ss -tln | grep -qE ":${RDP_PORT}[[:space:]]"; then
-    warn "Host TCP port ${RDP_PORT} appears to already be in use. Adding the proxy device may fail unless you pass a different --port."
+  if [[ -n "$PROXY_RDP_HOST_PORT" ]] && ss -tln | grep -qE ":${PROXY_RDP_HOST_PORT}[[:space:]]"; then
+    warn "Host TCP port ${PROXY_RDP_HOST_PORT} appears to already be in use. Adding the RDP proxy device may fail unless you pass a different --proxy-rdp-host-port."
   fi
+  if [[ -n "$PROXY_SSH_HOST_PORT" ]] && ss -tln | grep -qE ":${PROXY_SSH_HOST_PORT}[[:space:]]"; then
+    warn "Host TCP port ${PROXY_SSH_HOST_PORT} appears to already be in use. Adding the SSH proxy device may fail unless you pass a different --proxy-ssh-host-port."
+  fi
+fi
+
+if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -eq 0 ]]; then
+  warn "No SSH authorized keys provided (--authorized-key). sshd requires public key auth; add keys to /home/${USERNAME}/.ssh/authorized_keys later to log in via SSH."
 fi
 
 # Ask for the container user password (used for both Linux and RDP via PAM) unless provided via env
@@ -665,12 +803,16 @@ if [[ -z "${USER_PASSWORD:-}" ]]; then
   prompt_password "password" USER_PASSWORD
 fi
 
-# Write password to a restricted temp file on host so it never appears in process args
+# Write password and authorized keys to restricted temp files on host so secrets never appear in process args
 TMP_USER_PASS_FILE="$(mktemp)"
-chmod 600 "$TMP_USER_PASS_FILE"
-trap 'rm -f "$TMP_USER_PASS_FILE"' EXIT
+TMP_AUTH_KEYS_FILE="$(mktemp)"
+chmod 600 "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
+trap 'rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"' EXIT
 printf '%s\n' "$USER_PASSWORD" > "$TMP_USER_PASS_FILE"
 unset USER_PASSWORD
+if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -gt 0 ]]; then
+  printf '%s\n' "${RESOLVED_AUTHORIZED_KEYS[@]}" > "$TMP_AUTH_KEYS_FILE"
+fi
 
 log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
 incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
@@ -775,6 +917,7 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   default-fonts-core-mono \
   google-noto-sans-fonts \
   dbus-broker \
+  openssh-server \
   sudo \
   openssl \
   passwd \
@@ -804,6 +947,44 @@ REMOTE_EOF
 fi
 
 install_vaapi_drivers "$CONTAINER_NAME"
+install_vscode "$CONTAINER_NAME"
+
+if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
+  log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, Rust, and standard build tools)..."
+  incus exec "$CONTAINER_NAME" -- dnf install -y \
+    openssh-clients \
+    git \
+    fastfetch \
+    rust \
+    cargo \
+    clippy \
+    rustfmt \
+    rust-analyzer \
+    rust-src \
+    gcc \
+    gcc-c++ \
+    clang \
+    lld \
+    make \
+    cmake \
+    ninja-build \
+    meson \
+    autoconf \
+    automake \
+    libtool \
+    pkgconf-pkg-config \
+    binutils \
+    glibc-devel \
+    bison \
+    flex \
+    gdb \
+    strace \
+    patch \
+    diffutils \
+    file \
+    gettext \
+    openssl-devel
+fi
 
 if [[ "$INSTALL_DOCKER" == true ]]; then
   log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
@@ -891,15 +1072,18 @@ done
 mkdir -p "/home/${USERNAME}/.config/krdp" \
          "/home/${USERNAME}/.config/environment.d" \
          "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d" \
-         "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d"
-chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config"
+         "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d" \
+         "/home/${USERNAME}/.ssh"
+chmod 700 "/home/${USERNAME}/.ssh"
+chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.ssh"
 REMOTE_EOF
 
-log "Setting password for '${USERNAME}'..."
+log "Setting password and SSH authorized_keys (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s)) for '${USERNAME}'..."
 incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
-rm -f "$TMP_USER_PASS_FILE"
+incus file push "$TMP_AUTH_KEYS_FILE" "${CONTAINER_NAME}/home/${USERNAME}/.ssh/authorized_keys" --mode=0600
+rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
 
-log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), and Docker services..."
+log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), hardened sshd, and Docker services..."
 incus exec "$CONTAINER_NAME" -- env \
   CONTAINER_NAME="$CONTAINER_NAME" \
   USERNAME="$USERNAME" \
@@ -908,6 +1092,7 @@ incus exec "$CONTAINER_NAME" -- env \
   SCALE="$SCALE" \
   INSTALL_DOCKER="$INSTALL_DOCKER" \
   INSTALL_CUDA="$INSTALL_CUDA" \
+  INSTALL_DEV_TOOLS="$INSTALL_DEV_TOOLS" \
   VAAPI_AMD="$VAAPI_AMD" \
   VAAPI_INTEL="$VAAPI_INTEL" \
   VAAPI_NVIDIA="$VAAPI_NVIDIA" \
@@ -920,6 +1105,24 @@ rm -f /tmp/.setup-user-pass
 printf '%s:%s\n' "$USERNAME" "$USER_PASS" | chpasswd
 unset USER_PASS
 
+# Ensure SSH authorized_keys ownership/permissions and configure hardened key-only sshd on port 22
+chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.ssh"
+chmod 700 "/home/${USERNAME}/.ssh"
+chmod 600 "/home/${USERNAME}/.ssh/authorized_keys"
+
+mkdir -p /etc/ssh/sshd_config.d
+cat <<'EOF' > /etc/ssh/sshd_config.d/10-hardened.conf
+Port 22
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+EOF
+chmod 600 /etc/ssh/sshd_config.d/10-hardened.conf
+systemctl enable --now sshd.service
+sshd -t
+
 # Enable isolated Docker daemon inside the container
 if [[ "$INSTALL_DOCKER" == true ]]; then
   systemctl enable --now docker.service
@@ -931,6 +1134,30 @@ if [[ "$INSTALL_CUDA" == true ]]; then
 CUDA_HOME=/usr/local/cuda
 PATH=/usr/local/cuda/bin:${PATH}
 EOF
+fi
+
+# Wire up systemd user ssh-agent and ~/.cargo/bin for graphical and login shells
+if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
+  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/ssh-agent.conf"
+SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR}/ssh-agent.socket}
+EOF
+  cat <<'EOF' > /etc/profile.d/ssh-agent.sh
+if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "/run/user/$(id -u)/ssh-agent.socket" ]; then
+  export SSH_AUTH_SOCK="/run/user/$(id -u)/ssh-agent.socket"
+fi
+EOF
+  chmod 644 /etc/profile.d/ssh-agent.sh
+
+  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/cargo.conf"
+PATH=${HOME}/.cargo/bin:${PATH}
+EOF
+  cat <<'EOF' > /etc/profile.d/cargo.sh
+case ":$PATH:" in
+  *":$HOME/.cargo/bin:"*) ;;
+  *) export PATH="$HOME/.cargo/bin:$PATH" ;;
+esac
+EOF
+  chmod 644 /etc/profile.d/cargo.sh
 fi
 
 # When only NVIDIA VA-API is present (no Intel/AMD VA-API encoder), point libva at nvidia_drv_video.so
@@ -1076,17 +1303,39 @@ for _ in $(seq 1 20); do
 done
 
 systemctl --user -M "${USERNAME}@" daemon-reload
+if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
+  systemctl --user -M "${USERNAME}@" enable --now ssh-agent.socket
+fi
 systemctl --user -M "${USERNAME}@" enable plasma-headless-session.service
 systemctl --user -M "${USERNAME}@" enable app-org.kde.krdpserver.service
 systemctl --user -M "${USERNAME}@" start plasma-headless-session.service
 REMOTE_EOF
 
-log "Exposing RDP on host ${LISTEN_ADDRESS}:${RDP_PORT} via Incus proxy device..."
-incus config device add "$CONTAINER_NAME" rdp proxy \
-  "listen=tcp:${LISTEN_ADDRESS}:${RDP_PORT}" \
-  "connect=tcp:127.0.0.1:3389"
+if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
+  log "Exposing RDP on host ${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT} -> container:3389 via Incus proxy device..."
+  incus config device add "$CONTAINER_NAME" rdp proxy \
+    "listen=tcp:${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT}" \
+    "connect=tcp:127.0.0.1:3389"
+fi
 
-log "Waiting for KRdp server to listen on port 3389 inside container..."
+if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
+  log "Exposing SSH on host ${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT} -> container:22 via Incus proxy device..."
+  incus config device add "$CONTAINER_NAME" ssh proxy \
+    "listen=tcp:${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT}" \
+    "connect=tcp:127.0.0.1:22"
+fi
+
+log "Waiting for sshd (port 22) and KRdp server (port 3389) to listen inside container..."
+SSH_READY=false
+for _ in $(seq 1 15); do
+  if incus exec "$CONTAINER_NAME" -- bash -c "ss -tln | grep -q ':22 '" >/dev/null 2>&1; then
+    SSH_READY=true
+    break
+  fi
+  sleep 1
+done
+[[ "$SSH_READY" == true ]] || warn "sshd is not listening on port 22 yet. Check logs with: incus exec ${CONTAINER_NAME} -- journalctl -u sshd.service"
+
 RDP_READY=false
 for _ in $(seq 1 30); do
   if incus exec "$CONTAINER_NAME" -- bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1; then
@@ -1097,31 +1346,60 @@ for _ in $(seq 1 30); do
 done
 [[ "$RDP_READY" == true ]] || warn "KRdp server is not listening on port 3389 yet. Check logs with: incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'journalctl --user -u app-org.kde.krdpserver.service'"
 
+CONTAINER_IP="$(incus exec "$CONTAINER_NAME" -- bash -c "ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if (\$i==\"src\") {print \$(i+1); exit}}'" 2>/dev/null || true)"
+CONTAINER_IP="${CONTAINER_IP:-<container-ip>}"
+
+if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
+  RDP_PROXY_SUMMARY="${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT} -> container:3389"
+  RDP_CONNECT_TARGET="127.0.0.1:${PROXY_RDP_HOST_PORT}"
+  RDP_REMOTE_TARGET="<host-ip>:${PROXY_RDP_HOST_PORT}"
+else
+  RDP_PROXY_SUMMARY="none (container port 3389 only; pass --proxy-rdp-host-port to expose on host)"
+  RDP_CONNECT_TARGET="${CONTAINER_IP}:3389"
+  RDP_REMOTE_TARGET="${CONTAINER_IP}:3389"
+fi
+
+if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
+  SSH_PROXY_SUMMARY="${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT} -> container:22"
+  SSH_CONNECT_CMD="ssh -p ${PROXY_SSH_HOST_PORT} ${USERNAME}@127.0.0.1"
+else
+  SSH_PROXY_SUMMARY="none (container port 22 only; pass --proxy-ssh-host-port to expose on host)"
+  SSH_CONNECT_CMD="ssh ${USERNAME}@${CONTAINER_IP}"
+fi
+
 cat <<EOF
 
 ====================================================================
 Fedora KDE Plasma Wayland RDP container is ready!
 ====================================================================
   Container name : ${CONTAINER_NAME}
+  Container IP   : ${CONTAINER_IP}
   Username       : ${USERNAME}
-  Auth           : Linux user password via PAM (SystemUserEnabled=true; TLS, no NLA)
+  RDP auth       : Linux user password via PAM (SystemUserEnabled=true; TLS, no NLA)
+  SSH auth       : Public key only, root login disabled (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s) installed)
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
-  RDP endpoint   : ${LISTEN_ADDRESS}:${RDP_PORT}
+  RDP service    : container:3389 (host proxy: ${RDP_PROXY_SUMMARY})
+  SSH service    : container:22   (host proxy: ${SSH_PROXY_SUMMARY})
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
+  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, Rust, C/C++ build tools)
+  VS Code        : ${INSTALL_VSCODE}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
 
 Connect examples:
+  # SSH (key-based auth):
+  ${SSH_CONNECT_CMD}
+
   # FreeRDP (prompts for password before connecting over TLS; dynamic window resizing):
-  xfreerdp /v:127.0.0.1:${RDP_PORT} /u:${USERNAME} /from-stdin:force /dynamic-resolution /cert:tofu
+  xfreerdp /v:${RDP_CONNECT_TARGET} /u:${USERNAME} /from-stdin:force /dynamic-resolution /cert:tofu
 
   # If your local FreeRDP build lacks an OpenH264 decoder, add /gfx:progressive:
-  xfreerdp /v:127.0.0.1:${RDP_PORT} /u:${USERNAME} /from-stdin:force /dynamic-resolution /gfx:progressive /cert:tofu
+  xfreerdp /v:${RDP_CONNECT_TARGET} /u:${USERNAME} /from-stdin:force /dynamic-resolution /gfx:progressive /cert:tofu
 
   # Remmina / KRDC / Windows Remote Desktop (mstsc):
-  Connect to <host-ip>:${RDP_PORT} with username '${USERNAME}' and your Linux user
+  Connect to ${RDP_REMOTE_TARGET} with username '${USERNAME}' and your Linux user
   password (enable dynamic resolution for automatic window resizing).
   Note: PAM auth disables NLA, so Windows mstsc requires credentials to be entered/saved
   ahead of time before connecting.
@@ -1132,3 +1410,9 @@ Quick checks inside the container:
   incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'nvcc --version'
 ====================================================================
 EOF
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -euo pipefail
+  main "$@"
+fi
