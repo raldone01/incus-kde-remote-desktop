@@ -186,7 +186,9 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   if [[ "$SKIP_LIMITS" != true ]]; then
     PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
   fi
-  if ! host_has_nvidia_gpu; then
+  if host_has_nvidia_gpu; then
+    PROVISION_CMD+=(--workaround-incus-4543)
+  else
     PROVISION_CMD+=(--no-cuda)
   fi
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
@@ -502,7 +504,7 @@ else
     VAAPI_LABEL="$VAAPI_SUMMARY"
     [[ "$VAAPI_ENABLED" != true ]] && VAAPI_LABEL="generic"
     assert_succeeds "vainfo succeeds inside container (${VAAPI_LABEL})" \
-      ct_user_exec 'vainfo --display drm --device /dev/dri/renderD128 >/dev/null'
+      ct_user_exec 'vainfo --display drm --device /dev/dri/renderD128'
   elif [[ "$VAAPI_ENABLED" == true ]]; then
     skip "VA-API check" "libva-utils/vainfo not installed in container (--no-vaapi)"
   else
@@ -513,7 +515,7 @@ else
     if ! command -v nvidia-container-cli >/dev/null 2>&1; then
       skip "NVIDIA GPU & CUDA checks" "nvidia-container-cli not installed on host"
     else
-      assert_succeeds "nvidia-smi works inside container" ct_user_exec 'nvidia-smi >/dev/null'
+      assert_succeeds "nvidia-smi works inside container" ct_user_exec 'nvidia-smi'
       assert_succeeds "nvidia-drm_gbm.so symlink exists" ct_exec test -L /usr/lib64/gbm/nvidia-drm_gbm.so
 
       CUDA_BIN_BUILT=false
@@ -750,6 +752,10 @@ else
             --timeout 35; then
           pass "RDP 4-quadrant live painting and dynamic resize (1280x720 -> 1600x900)"
         else
+          KRDP_FAIL_LOG="$(ct_exec journalctl --user -M "${TARGET_USER}@" -u app-org.kde.krdpserver.service -n 25 --no-pager 2>/dev/null || true)"
+          if [[ -n "$KRDP_FAIL_LOG" ]]; then
+            printf '  [diag] Recent krdpserver journal:\n%s\n' "$KRDP_FAIL_LOG"
+          fi
           fail "RDP 4-quadrant live painting and dynamic resize (1280x720 -> 1600x900)" "headless FreeRDP 3 client failed"
         fi
 

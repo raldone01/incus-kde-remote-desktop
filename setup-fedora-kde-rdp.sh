@@ -610,6 +610,10 @@ apply_incus_issue_4543_workaround() {
     nv_nodes["$cap_name"]="$cap_dev"
   done
 
+  if [[ ! -c /dev/nvidia-uvm ]] && command -v nvidia-modprobe >/dev/null 2>&1; then
+    nvidia-modprobe -u -c=0 >/dev/null 2>&1 || true
+  fi
+
   if [[ ! -c /dev/nvidia-uvm ]]; then
     warn "Workaround lxc/incus#4543: /dev/nvidia-uvm does not exist on the host yet. Load nvidia_uvm (e.g. 'sudo nvidia-modprobe -u -c=0') before starting CUDA workloads; consider running nvidia-modprobe on host boot before incus-startup.service."
   fi
