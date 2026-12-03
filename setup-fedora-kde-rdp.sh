@@ -20,6 +20,7 @@ INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
 INSTALL_CUDA="${INSTALL_CUDA:-true}"
 INSTALL_DEV_TOOLS="${INSTALL_DEV_TOOLS:-true}"
 INSTALL_VSCODE="${INSTALL_VSCODE:-true}"
+INSTALL_ANTIGRAVITY="${INSTALL_ANTIGRAVITY:-false}"
 GPU_SPEC="${GPU_SPEC:-all}"
 VAAPI_SPEC="${VAAPI_SPEC:-auto}"
 CPU_LIMIT="${CPU_LIMIT:-}"
@@ -90,8 +91,10 @@ Options:
       --no-docker                 Skip installing isolated Docker inside the container
       --no-cuda                   Skip installing NVIDIA CUDA toolkit inside the container
       --no-dev-tools              Skip installing dev & build tools (ssh-agent, git, fastfetch,
-                                  Rust, uv, conda/mamba, and standard C/C++ build tools)
+                                  htop, Rust, uv, conda/mamba, and standard C/C++ build tools)
       --no-vscode                 Skip installing Visual Studio Code inside the container
+      --antigravity               Install Google Antigravity App (/opt/antigravity + desktop
+                                  launcher) and Antigravity CLI (agy) inside the container
       --workaround-incus-4543     Work around lxc/incus#4543 by attaching unix-char devices for
                                   NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
                                   dynamically emits cgroup2 devices.allow across host reboots
@@ -112,7 +115,7 @@ Environment variables:
   CPU_LIMIT, MEMORY_LIMIT, STORAGE_LIMIT, EGRESS_ONLY, EGRESS_ONLY_ACL_NAME,
   RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
-  WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
+  INSTALL_ANTIGRAVITY, WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
   SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
   USER_PASSWORD (if unset, prompts interactively).
 
@@ -838,6 +841,97 @@ REMOTE_EOF
     incus exec "$ct" -- dnf install -y code
 }
 
+install_antigravity_app() {
+  local ct="$1"
+  if [[ "$INSTALL_ANTIGRAVITY" != true ]]; then
+    return 0
+  fi
+
+  log "Installing Google Antigravity App (/opt/antigravity + desktop launcher) inside container..."
+  retry_cmd "Install Antigravity runtime dependencies" \
+    incus exec "$ct" -- dnf install -y \
+      gtk3 \
+      nss \
+      alsa-lib \
+      libXScrnSaver \
+      libXtst \
+      at-spi2-atk \
+      cups-libs \
+      mesa-libgbm \
+      libnotify \
+      xdg-utils \
+      libsecret
+
+  retry_cmd "Download and install Google Antigravity App" \
+    incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|amd64) arch_dir="linux-x64" ;;
+  aarch64|arm64) arch_dir="linux-arm" ;;
+  *)
+    echo "Unsupported architecture for Google Antigravity App: ${arch}" >&2
+    exit 1
+    ;;
+esac
+
+tarball_url="$(
+  curl -fsSL https://antigravity.google/docs/getting-started.md \
+    | grep -oE "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)\"[:space:]]+/${arch_dir}/Antigravity\.tar\.gz" \
+    | head -n 1
+)"
+if [[ -z "$tarball_url" ]]; then
+  echo "Failed to discover Google Antigravity App (${arch_dir}) download URL from antigravity.google/docs/getting-started.md" >&2
+  exit 1
+fi
+
+tmp_tar="$(mktemp /tmp/antigravity-XXXXXX.tar.gz)"
+trap 'rm -f "$tmp_tar"' EXIT
+curl -fsSL "$tarball_url" -o "$tmp_tar"
+
+rm -rf /opt/antigravity
+mkdir -p /opt/antigravity
+tar -xzf "$tmp_tar" --strip-components=1 -C /opt/antigravity
+
+chmod +x /opt/antigravity/antigravity
+if [[ -f /opt/antigravity/chrome-sandbox ]]; then
+  chown root:root /opt/antigravity/chrome-sandbox
+  chmod 4755 /opt/antigravity/chrome-sandbox
+fi
+
+ln -sf /opt/antigravity/antigravity /usr/local/bin/antigravity
+
+icon_path="$(find /opt/antigravity/resources -maxdepth 4 -type f \( -iname '*icon*.png' -o -iname '*antigravity*.png' -o -iname '*icon*.svg' \) 2>/dev/null | head -n 1 || true)"
+icon_path="${icon_path:-applications-development}"
+
+cat <<EOF > /usr/share/applications/antigravity.desktop
+[Desktop Entry]
+Name=Google Antigravity
+Comment=AI-first development platform by Google
+GenericName=AI Development Platform
+Exec=/usr/local/bin/antigravity %U
+Icon=${icon_path}
+Type=Application
+StartupNotify=true
+StartupWMClass=Antigravity
+Categories=Development;IDE;
+Terminal=false
+EOF
+update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+REMOTE_EOF
+}
+
+install_antigravity_cli() {
+  local ct="$1" user="$2"
+  if [[ "$INSTALL_ANTIGRAVITY" != true ]]; then
+    return 0
+  fi
+
+  log "Installing Google Antigravity CLI (agy) for '${user}'..."
+  retry_cmd "Install Google Antigravity CLI (agy)" \
+    incus exec "$ct" -- su - "$user" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+}
+
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -933,6 +1027,10 @@ parse_args() {
         ;;
       --no-vscode)
         INSTALL_VSCODE=false
+        shift
+        ;;
+      --antigravity)
+        INSTALL_ANTIGRAVITY=true
         shift
         ;;
       # >>> BEGIN WORKAROUND: lxc/incus#4543
@@ -1288,14 +1386,16 @@ fi
 
 install_vaapi_drivers "$CONTAINER_NAME"
 install_vscode "$CONTAINER_NAME"
+install_antigravity_app "$CONTAINER_NAME"
 
 if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
-  log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, Rust, uv, conda/mamba, and standard build tools)..."
+  log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, and standard build tools)..."
   retry_cmd "Install dev and build tools" \
     incus exec "$CONTAINER_NAME" -- dnf install -y \
     openssh-clients \
     git \
     fastfetch \
+    htop \
     uv \
     conda \
     mamba \
@@ -1397,6 +1497,13 @@ ldconfig
 REMOTE_EOF
 fi
 
+# Install nvtop whenever NVIDIA GPU passthrough or CUDA is enabled.
+if [[ "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ]]; then
+  log "Installing nvtop for NVIDIA GPU monitoring..."
+  retry_cmd "Install nvtop" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y nvtop
+fi
+
 # Install NVIDIA Container Toolkit inside the container so nested Docker can use --gpus all
 # whenever Docker is enabled alongside NVIDIA GPU passthrough or CUDA.
 if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then
@@ -1443,6 +1550,8 @@ mkdir -p "/home/${USERNAME}/.config/krdp" \
 chmod 700 "/home/${USERNAME}/.ssh"
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.ssh"
 REMOTE_EOF
+
+install_antigravity_cli "$CONTAINER_NAME" "$USERNAME"
 
 log "Setting password and SSH authorized_keys (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s)) for '${USERNAME}'..."
 incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
@@ -1752,8 +1861,9 @@ Fedora KDE Plasma Wayland RDP container is ready!
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
-  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, Rust, uv, conda/mamba, C/C++ build tools)
+  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
+  Antigravity    : ${INSTALL_ANTIGRAVITY}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
   KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
   RPM cache      : $( [[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled' )

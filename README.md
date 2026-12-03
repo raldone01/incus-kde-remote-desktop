@@ -97,9 +97,10 @@ incus delete -f fedora-kde-rdp
 - **Standard non-floating KDE Plasma taskbar** (`Floating: Disabled` by default; still customizable later)
 - **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
 - **Hardware Vulkan, VA-API & GPU passthrough** (`--gpu`, `--vaapi`) supporting Virtio-GPU Venus, AMD (`mesa-va-drivers-freeworld`), Intel (`intel-media-driver`), and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`, plus `libva-nvidia-driver`) for KRdp hardware encoding where supported
-- **CUDA toolkit & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
-- **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
+- **CUDA toolkit, `nvtop` & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
+- **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
 - **Visual Studio Code** (`--no-vscode` to opt out): installed from Microsoft's official Fedora RPM repository
+- **Google Antigravity** (`--antigravity` opt-in): installs the official Linux Antigravity App (`/opt/antigravity`, `/usr/local/bin/antigravity`, and desktop launcher) plus the Antigravity CLI (`agy`) for the container user
 - **Removable `lxc/incus#4543` workaround switch** (`--workaround-incus-4543`) that survives container restarts and host reboots
 
 ## Prerequisites
@@ -131,8 +132,9 @@ incus delete -f fedora-kde-rdp
 | `--no-vaapi` | — | — | Alias for `--vaapi none` |
 | `--no-docker` | `INSTALL_DOCKER=false` | `true` | Skip installing isolated Docker inside the container |
 | `--no-cuda` | `INSTALL_CUDA=false` | `true` | Skip installing NVIDIA CUDA toolkit inside the container |
-| `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
+| `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
 | `--no-vscode` | `INSTALL_VSCODE=false` | `true` | Skip installing Visual Studio Code inside the container |
+| `--antigravity` | `INSTALL_ANTIGRAVITY=true` | `false` | Opt-in install of Google Antigravity App (`/opt/antigravity` + desktop launcher) and Antigravity CLI (`agy`) |
 | `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
 | `--workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true` | `false` | Build and install `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |

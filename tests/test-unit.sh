@@ -28,6 +28,7 @@ assert_contains "--help documents --proxy-rdp-host-port" "$HELP_OUT" "--proxy-rd
 assert_contains "--help documents --proxy-ssh-host-port" "$HELP_OUT" "--proxy-ssh-host-port"
 assert_contains "--help documents --no-dev-tools" "$HELP_OUT" "--no-dev-tools"
 assert_contains "--help documents --no-vscode" "$HELP_OUT" "--no-vscode"
+assert_contains "--help documents --antigravity" "$HELP_OUT" "--antigravity"
 assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
 assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
@@ -51,12 +52,12 @@ assert_fails "normalize_pci_addr rejects garbage" \
 section "CLI Argument Parsing & Defaults"
 
 assert_eq "default flags match expectations" \
-  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|true|true|true|all|auto|false|false" \
-  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|true|true|true|false|all|auto|false|false" \
+  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
-assert_eq "opt-out flags disable optional components" \
-  "false|false|false|false|none|none|true|true" \
-  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --no-gpu --no-vaapi --workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+assert_eq "opt-out and opt-in flags toggle optional components" \
+  "false|false|false|false|true|none|none|true|true" \
+  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --no-gpu --no-vaapi --workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
 assert_eq "custom name, user, proxy ports, and repeatable flags" \
   "devbox|alice|3389|2222|127.0.0.1|2|id:0 id:1" \
@@ -253,9 +254,14 @@ assert_contains "sshd disables password auth" "$SCRIPT_TEXT" "PasswordAuthentica
 assert_contains "sshd requires publickey auth" "$SCRIPT_TEXT" "AuthenticationMethods publickey"
 assert_contains "openssh-server installed in core packages" "$SCRIPT_TEXT" "openssh-server"
 assert_contains "install_vscode function present" "$SCRIPT_TEXT" "install_vscode()"
+assert_contains "install_antigravity_app function present" "$SCRIPT_TEXT" "install_antigravity_app()"
+assert_contains "install_antigravity_cli function present" "$SCRIPT_TEXT" "install_antigravity_cli()"
+assert_contains "htop package included in dev tools" "$SCRIPT_TEXT" "    htop \\"
 assert_contains "uv package included in dev tools" "$SCRIPT_TEXT" "    uv \\"
 assert_contains "conda package included in dev tools" "$SCRIPT_TEXT" "    conda \\"
 assert_contains "mamba package included in dev tools" "$SCRIPT_TEXT" "    mamba \\"
+assert_contains "nvtop installed when NVIDIA or CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ]]; then'
+assert_contains "nvtop package installed via dnf" "$SCRIPT_TEXT" "dnf install -y nvtop"
 assert_contains "nvidia-container-toolkit installed for Docker when NVIDIA or CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then'
 assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ctk runtime configure --runtime=docker"
 assert_contains "nvidia-container-runtime sets no-cgroups = true" "$SCRIPT_TEXT" "no-cgroups = true"

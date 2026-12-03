@@ -420,9 +420,9 @@ section "Dev Tools, uv, conda/mamba, ssh-agent & VS Code"
 
 if [[ "$SKIP_DEV_TOOLS" == true ]]; then
   skip "dev tools & ssh-agent checks" "skipped by flag (--skip-dev-tools)"
-elif ct_exec rpm -q git fastfetch rust cargo uv conda mamba >/dev/null 2>&1; then
-  assert_succeeds "git, fastfetch, uv, conda, mamba, rust, and C/C++ build tools installed" \
-    ct_user_exec 'command -v git fastfetch uv conda mamba micromamba rustc cargo clippy-driver rustfmt gcc g++ clang make cmake ninja meson >/dev/null'
+elif ct_exec rpm -q git fastfetch htop rust cargo uv conda mamba >/dev/null 2>&1; then
+  assert_succeeds "git, fastfetch, htop, uv, conda, mamba, rust, and C/C++ build tools installed" \
+    ct_user_exec 'command -v git fastfetch htop uv conda mamba micromamba rustc cargo clippy-driver rustfmt gcc g++ clang make cmake ninja meson >/dev/null'
   assert_succeeds "ssh-agent.socket is active" \
     ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
   assert_succeeds "SSH_AUTH_SOCK is exported in login shell" \
@@ -438,6 +438,15 @@ elif ct_exec rpm -q code >/dev/null 2>&1; then
     ct_user_exec 'code --version >/dev/null'
 else
   skip "VS Code check" "VS Code not installed in container (--no-vscode)"
+fi
+
+if ct_exec test -x /opt/antigravity/antigravity; then
+  assert_succeeds "Google Antigravity App launcher and binary installed" \
+    ct_exec test -x /usr/local/bin/antigravity -a -f /usr/share/applications/antigravity.desktop
+  assert_succeeds "Google Antigravity CLI (agy --version) works" \
+    ct_user_exec 'agy --version >/dev/null'
+else
+  skip "Google Antigravity check" "Google Antigravity not installed in container (opt-in via --antigravity)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -527,6 +536,9 @@ else
       else
         skip "CUDA toolkit & GPU compute checks" "CUDA toolkit not installed in container (--no-cuda)"
       fi
+
+      assert_succeeds "nvtop is installed in container" \
+        ct_user_exec 'command -v nvtop >/dev/null'
 
       if [[ "$SKIP_DOCKER" == true ]]; then
         skip "Docker NVIDIA GPU passthrough checks" "skipped by flag (--skip-docker)"
