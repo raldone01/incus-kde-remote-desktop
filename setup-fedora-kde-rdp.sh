@@ -27,6 +27,11 @@ RESOLVED_AUTHORIZED_KEYS=()
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
 # <<< END WORKAROUND: lxc/incus#4543
+# >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)
+WORKAROUND_KPIPEWIRE_VULKAN="${WORKAROUND_KPIPEWIRE_VULKAN:-false}"
+KPIPEWIRE_VULKAN_REPO="${KPIPEWIRE_VULKAN_REPO:-https://github.com/raldone01/kpipewire.git}"
+KPIPEWIRE_VULKAN_BRANCH="${KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding}"
+# <<< END WORKAROUND: kpipewire-vulkan
 RECREATE=false
 
 usage() {
@@ -73,6 +78,10 @@ Options:
       --workaround-incus-4543     Work around lxc/incus#4543 by attaching unix-char devices for
                                   NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
                                   dynamically emits cgroup2 devices.allow across host reboots
+      --workaround-kpipewire-vulkan
+                                  Build and install kpipewire from the vulkan-video-encoding branch
+                                  (raldone01/kpipewire) into /usr/local/lib64 to override stock
+                                  kpipewire with Vulkan Video hardware encoding support
       --fedora-version <ver>      Fedora image version from images: remote (default: ${FEDORA_VERSION})
       --recreate                  Delete existing container with the same name first
   -h, --help                      Show this help message
@@ -81,7 +90,8 @@ Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
   PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
-  WORKAROUND_INCUS_4543, SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
+  WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
+  SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
   USER_PASSWORD (if unset, prompts interactively).
 
 Examples:
@@ -570,6 +580,50 @@ apply_incus_issue_4543_workaround() {
 }
 # <<< END WORKAROUND: lxc/incus#4543
 
+# >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)
+# Remove this function (along with WORKAROUND_KPIPEWIRE_VULKAN defaults, CLI flag,
+# help text, call site, and summary line) once upstream Fedora kpipewire ships
+# Vulkan Video hardware encoding support.
+apply_kpipewire_vulkan_workaround() {
+  local ct="$1"
+  log "Workaround kpipewire-vulkan: building and installing kpipewire (${KPIPEWIRE_VULKAN_BRANCH}) into /usr/local/lib64..."
+  incus exec "$ct" -- env \
+    KPIPEWIRE_VULKAN_REPO="$KPIPEWIRE_VULKAN_REPO" \
+    KPIPEWIRE_VULKAN_BRANCH="$KPIPEWIRE_VULKAN_BRANCH" \
+    bash -s <<'REMOTE_EOF'
+set -euo pipefail
+
+dnf install -y \
+  git cmake ninja-build gcc-c++ pkgconf-pkg-config \
+  extra-cmake-modules \
+  qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
+  kf6-ki18n-devel kf6-kcoreaddons-devel \
+  pipewire-devel libepoxy-devel libdrm-devel libva-devel \
+  mesa-libEGL-devel mesa-libgbm-devel \
+  vulkan-headers vulkan-loader-devel \
+  libavcodec-free-devel libavutil-free-devel libavformat-free-devel \
+  libavfilter-free-devel libswscale-free-devel
+
+BUILD_ROOT="$(mktemp -d /tmp/kpipewire-vulkan.XXXXXX)"
+trap 'rm -rf "$BUILD_ROOT"' EXIT
+
+git clone --depth 1 --branch "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_REPO" "${BUILD_ROOT}/src"
+cmake -S "${BUILD_ROOT}/src" -B "${BUILD_ROOT}/build" -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_INSTALL_PREFIX=/usr/local \
+  -DCMAKE_INSTALL_LIBDIR=lib64 \
+  -DBUILD_TESTING=OFF
+cmake --build "${BUILD_ROOT}/build"
+cmake --install "${BUILD_ROOT}/build"
+
+cat <<'EOF' > /etc/ld.so.conf.d/00-kpipewire-vulkan.conf
+/usr/local/lib64
+EOF
+ldconfig
+REMOTE_EOF
+}
+# <<< END WORKAROUND: kpipewire-vulkan
+
 install_vscode() {
   local ct="$1"
   if [[ "$INSTALL_VSCODE" != true ]]; then
@@ -678,6 +732,12 @@ parse_args() {
         shift
         ;;
       # <<< END WORKAROUND: lxc/incus#4543
+      # >>> BEGIN WORKAROUND: kpipewire-vulkan
+      --workaround-kpipewire-vulkan)
+        WORKAROUND_KPIPEWIRE_VULKAN=true
+        shift
+        ;;
+      # <<< END WORKAROUND: kpipewire-vulkan
       --fedora-version)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         FEDORA_VERSION="$2"
@@ -925,6 +985,12 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   which \
   curl \
   ca-certificates
+
+# >>> BEGIN WORKAROUND: kpipewire-vulkan
+if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
+  apply_kpipewire_vulkan_workaround "$CONTAINER_NAME"
+fi
+# <<< END WORKAROUND: kpipewire-vulkan
 
 if [[ "$NVIDIA_ENABLED" == true ]]; then
   log "Installing NVIDIA EGL external platforms (egl-gbm, egl-wayland, egl-wayland2) and linking nvidia-drm GBM backend..."
@@ -1398,6 +1464,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, Rust, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
+  KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
 
 Connect examples:
   # SSH (key-based auth):

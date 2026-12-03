@@ -170,6 +170,11 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   if ! host_has_nvidia_gpu; then
     PROVISION_CMD+=(--no-cuda)
   fi
+  # >>> BEGIN WORKAROUND: kpipewire-vulkan
+  if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo 2>/dev/null | grep -q 'VK_KHR_video_encode_h264'; then
+    PROVISION_CMD+=(--workaround-kpipewire-vulkan)
+  fi
+  # <<< END WORKAROUND: kpipewire-vulkan
   if [[ ${#PROVISION_EXTRA_ARGS[@]} -gt 0 ]]; then
     PROVISION_CMD+=("${PROVISION_EXTRA_ARGS[@]}")
   fi
@@ -448,6 +453,97 @@ else
   else
     skip "NVIDIA GPU & CUDA checks" "no NVIDIA GPU detected on host"
   fi
+
+  # >>> BEGIN WORKAROUND: kpipewire-vulkan
+  host_has_vulkan_video_encode() {
+    command -v vulkaninfo >/dev/null 2>&1 || return 1
+    vulkaninfo 2>/dev/null | grep -q 'VK_KHR_video_encode_h264'
+  }
+
+  KPW_LIB_PATH="$(ct_exec bash -c "ldconfig -p | awk '/libKPipeWireRecord\\.so\\.6 /{print \$NF; exit}'" 2>/dev/null || true)"
+  if [[ -n "$KPW_LIB_PATH" ]] && ct_exec bash -c "grep -qa 'h264_vulkan' '${KPW_LIB_PATH}'" 2>/dev/null; then
+    pass "kpipewire Vulkan Video override active (${KPW_LIB_PATH})"
+    if ! host_has_vulkan_video_encode; then
+      skip "KRdp Vulkan Video encoding check" "host GPU does not advertise VK_KHR_video_encode_h264"
+    elif [[ "$CREATED_EPHEMERAL" != true && -z "$TARGET_PASSWORD" ]]; then
+      skip "KRdp Vulkan Video encoding check" "pass --password <pass> when testing an existing container"
+    elif ! command -v gcc >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists freerdp3 freerdp-client3 winpr3 2>/dev/null; then
+      skip "KRdp Vulkan Video encoding check" "requires gcc, pkg-config, and freerdp-devel on host"
+    else
+      VK_RDP_BIN="${TMP_TEST_DIR}/rdp-visual-test"
+      # shellcheck disable=SC2046
+      if [[ -x "$VK_RDP_BIN" ]] || gcc -O2 -Wall -Wextra -o "$VK_RDP_BIN" "${SCRIPT_DIR}/helpers/rdp-visual-test.c" $(pkg-config --cflags --libs freerdp3 freerdp-client3 winpr3) 2>&1; then
+        VK_RDP_HOST=""
+        VK_RDP_PORT=3389
+        if [[ -n "$TEST_RDP_PROXY_PORT" ]]; then
+          VK_RDP_HOST="127.0.0.1"
+          VK_RDP_PORT="$TEST_RDP_PROXY_PORT"
+        else
+          VK_RDP_HOST="$(get_container_ip)"
+        fi
+
+        if [[ -z "$VK_RDP_HOST" ]]; then
+          skip "KRdp Vulkan Video encoding check" "could not determine container IPv4 address"
+        else
+          VK_LOG_SINCE="$(ct_exec date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)"
+          # On AMD/Intel hosts that also expose a VA-API encoder, force h264_vulkan;
+          # on NVIDIA-only hosts (decode-only VA-API), let kpipewire auto-select h264_vulkan.
+          VK_ENV_ARGS='QT_LOGGING_RULES=kpipewire_vulkan_logging.debug=true;kpipewire_record_logging.debug=true;org.kde.krdp*=true'
+          if [[ "$VAAPI_AMD" == true || "$VAAPI_INTEL" == true ]]; then
+            VK_FORCE_ARG='KPIPEWIRE_FORCE_ENCODER=h264_vulkan'
+          else
+            VK_FORCE_ARG=''
+          fi
+
+          ct_user_exec "
+            export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+            export DBUS_SESSION_BUS_ADDRESS=unix:path=\${XDG_RUNTIME_DIR}/bus
+            systemctl --user set-environment '${VK_ENV_ARGS}' ${VK_FORCE_ARG}
+            systemctl --user restart app-org.kde.krdpserver.service
+          " >/dev/null 2>&1 || true
+
+          for _ in $(seq 1 15); do
+            ct_exec bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1 && break
+            sleep 1
+          done
+
+          assert_succeeds "KRdp accepts H.264 GFX probe session" \
+            "$VK_RDP_BIN" \
+              --host "$VK_RDP_HOST" \
+              --port "$VK_RDP_PORT" \
+              --user "$TARGET_USER" \
+              --password "$TEST_PASSWORD" \
+              --probe-h264 \
+              --timeout 20
+
+          KRDP_VK_LOG="$(ct_user_exec "XDG_RUNTIME_DIR=/run/user/\$(id -u) journalctl --user -u app-org.kde.krdpserver.service --since '${VK_LOG_SINCE}' --no-pager" 2>/dev/null || true)"
+          assert_contains "KRdp detects Vulkan Video encoding on GPU" "$KRDP_VK_LOG" "Vulkan Video encoding available on"
+          assert_contains "KRdp initializes VulkanVideoEncoder (h264_vulkan)" "$KRDP_VK_LOG" "Trying DRM frames sw_format for Vulkan:"
+          assert_not_contains "KRdp opens h264_vulkan codec without error" "$KRDP_VK_LOG" "Could not open h264_vulkan codec"
+          assert_not_contains "KRdp encoder creation succeeds" "$KRDP_VK_LOG" "No encoder could be created"
+
+          # Restore default krdpserver environment
+          ct_user_exec "
+            export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+            export DBUS_SESSION_BUS_ADDRESS=unix:path=\${XDG_RUNTIME_DIR}/bus
+            systemctl --user unset-environment QT_LOGGING_RULES KPIPEWIRE_FORCE_ENCODER
+            systemctl --user restart app-org.kde.krdpserver.service
+          " >/dev/null 2>&1 || true
+          for _ in $(seq 1 15); do
+            ct_exec bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1 && break
+            sleep 1
+          done
+        fi
+      else
+        fail "build headless FreeRDP 3 client for Vulkan Video probe" "gcc compilation failed"
+      fi
+    fi
+  elif host_has_vulkan_video_encode; then
+    skip "KRdp Vulkan Video encoding check" "container uses stock kpipewire (pass -- --workaround-kpipewire-vulkan)"
+  else
+    skip "KRdp Vulkan Video encoding check" "host GPU does not advertise VK_KHR_video_encode_h264"
+  fi
+  # <<< END WORKAROUND: kpipewire-vulkan
 fi
 
 # ---------------------------------------------------------------------------

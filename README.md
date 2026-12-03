@@ -130,6 +130,7 @@ incus delete -f fedora-kde-rdp
 | `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
 | `--no-vscode` | `INSTALL_VSCODE=false` | `true` | Skip installing Visual Studio Code inside the container |
 | `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
+| `--workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true` | `false` | Build and install `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
 | `--recreate` | — | — | Delete an existing container with the same name first |
 

@@ -78,6 +78,8 @@ typedef struct {
     uint32_t resize_h;
     int timeout_sec;
     const char *dump_dir;
+    bool probe_h264;
+    double gfx_connected_at;
 
     TestStage stage;
     bool seen_initial_a;
@@ -306,15 +308,24 @@ static BOOL on_end_paint(rdpContext *context)
 static BOOL on_pre_connect(freerdp *instance)
 {
     rdpContext *context = instance->context;
+    VisualTestContext *vctx = (VisualTestContext *)context;
     rdpSettings *settings = context->settings;
 
     freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE);
-    /* Force progressive GFX (avoid OpenH264 dependency on hosts with noopenh264 stub) */
-    freerdp_settings_set_bool(settings, FreeRDP_GfxH264, FALSE);
-    freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE);
-    freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE);
-    freerdp_settings_set_bool(settings, FreeRDP_GfxProgressive, TRUE);
+    if (vctx->probe_h264) {
+        /* Advertise H.264/AVC420 so KRdp initializes its H.264 hardware encoder (e.g. h264_vulkan) */
+        freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE);
+        freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE);
+        freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE);
+        freerdp_settings_set_bool(settings, FreeRDP_GfxProgressive, FALSE);
+    } else {
+        /* Force progressive GFX (avoid OpenH264 dependency on hosts with noopenh264 stub) */
+        freerdp_settings_set_bool(settings, FreeRDP_GfxH264, FALSE);
+        freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE);
+        freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE);
+        freerdp_settings_set_bool(settings, FreeRDP_GfxProgressive, TRUE);
+    }
     freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);
 
@@ -402,6 +413,7 @@ int main(int argc, char **argv)
     uint32_t resize_h = 900;
     int timeout_sec = 30;
     const char *dump_dir = NULL;
+    bool probe_h264 = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
@@ -424,6 +436,8 @@ int main(int argc, char **argv)
             timeout_sec = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-dir") == 0 && i + 1 < argc) {
             dump_dir = argv[++i];
+        } else if (strcmp(argv[i], "--probe-h264") == 0) {
+            probe_h264 = true;
         } else {
             fprintf(stderr, "Unknown or incomplete argument: %s\n", argv[i]);
             return 2;
@@ -457,6 +471,8 @@ int main(int argc, char **argv)
     vctx->resize_h = resize_h;
     vctx->timeout_sec = timeout_sec;
     vctx->dump_dir = dump_dir;
+    vctx->probe_h264 = probe_h264;
+    vctx->gfx_connected_at = 0.0;
     vctx->stage = STAGE_INITIAL_CAPTURE;
 
     rdpSettings *settings = instance->context->settings;
@@ -539,6 +555,17 @@ int main(int argc, char **argv)
             break;
         }
 
+        if (vctx->probe_h264) {
+            if (vctx->gfx) {
+                if (vctx->gfx_connected_at == 0.0) {
+                    vctx->gfx_connected_at = now_sec();
+                } else if (now_sec() - vctx->gfx_connected_at >= 3.0) {
+                    vctx->stage = STAGE_DONE;
+                }
+            }
+            continue;
+        }
+
         /* Also inspect framebuffer in case RDPGFX updated surfaces outside EndPaint */
         if (vctx->stage == STAGE_WAIT_RESIZE && vctx->resize_sent && instance->context->gdi) {
             if ((uint32_t)instance->context->gdi->width == vctx->resize_w &&
@@ -552,7 +579,11 @@ int main(int argc, char **argv)
 
     int exit_code = (vctx->stage == STAGE_DONE) ? 0 : 1;
     if (exit_code == 0) {
-        printf("[rdp-visual] SUCCESS: verified initial & resized 4-quadrant live painting!\n");
+        if (vctx->probe_h264) {
+            printf("[rdp-visual] SUCCESS: H.264 GFX probe session completed!\n");
+        } else {
+            printf("[rdp-visual] SUCCESS: verified initial & resized 4-quadrant live painting!\n");
+        }
     }
 
     freerdp_disconnect(instance);

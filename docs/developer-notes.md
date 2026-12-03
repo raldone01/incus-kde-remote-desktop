@@ -126,3 +126,16 @@ Once your host Incus includes the upstream fix:
    ```
 
 > **Note for host reboots with CUDA:** On some NVIDIA hosts, `/dev/nvidia-uvm` is not created until `nvidia_uvm` is initialized after boot. Running `nvidia-modprobe -u -c=0` via a host boot service (ordered `Before=incus-startup.service`) ensures `/dev/nvidia-uvm` exists before auto-started containers boot.
+
+## Removing the `kpipewire-vulkan` Workaround Later
+
+All code for `--workaround-kpipewire-vulkan` ([`raldone01/kpipewire` `vulkan-video-encoding`](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)) in `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh` is fenced between `# >>> BEGIN WORKAROUND: kpipewire-vulkan` and `# <<< END WORKAROUND: kpipewire-vulkan` markers.
+
+Once upstream Fedora `kpipewire` ships Vulkan Video encoding:
+
+1. Delete the marked sections (and the `--workaround-kpipewire-vulkan` help/summary lines) from `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh`.
+2. On existing containers, revert to Fedora's packaged `kpipewire`:
+   ```bash
+   incus exec <container> -- bash -c 'rm -f /etc/ld.so.conf.d/00-kpipewire-vulkan.conf /usr/local/lib64/libKPipeWire* && ldconfig'
+   incus exec <container> -- systemctl --user -M <username>@ restart app-org.kde.krdpserver.service
+   ```
