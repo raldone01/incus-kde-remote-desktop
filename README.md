@@ -125,22 +125,23 @@ incus delete -f fedora-kde-rdp
 | `--cpu <limit>` | `CPU_LIMIT` | *(unlimited)* | Incus CPU limit (`limits.cpu`), e.g. `4`, `0-3`, or `0,2-3` |
 | `--memory <limit>` | `MEMORY_LIMIT` | *(unlimited)* | Incus memory limit (`limits.memory`), e.g. `8GiB`, `4096MiB`, or `50%` |
 | `--storage <size>` | `STORAGE_LIMIT` | *(unlimited)* | Incus root disk storage quota (`root size`), e.g. `40GiB` or `100GB` |
-| `--egress-only` | `EGRESS_ONLY=true` | `false` | Attach a host-enforced Incus Network ACL (`egress-public-only`) blocking egress to private/non-public IPv4 & IPv6 ranges while allowing public internet egress and inbound SSH/RDP |
+| `--egress-only` / `--no-egress-only` | `EGRESS_ONLY=true\|false` | `false` | Attach / skip a host-enforced Incus Network ACL (`egress-public-only`) blocking egress to private/non-public IPv4 & IPv6 ranges while allowing public internet egress and inbound SSH/RDP |
 | `--gpu <spec>` | `GPU_SPEC` | `all` | Repeatable/comma-separated GPU passthrough: `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |
 | `--no-gpu` | — | — | Alias for `--gpu none` |
 | `--vaapi <spec>` | `VAAPI_SPEC` | `auto` | VA-API hardware video acceleration: `auto` (detect attached host accelerators), `/dev/dri/renderD<N>` (also pass through a specific render node), or `none` |
 | `--no-vaapi` | — | — | Alias for `--vaapi none` |
-| `--no-docker` | `INSTALL_DOCKER=false` | `true` | Skip installing isolated Docker inside the container |
-| `--no-cuda` | `INSTALL_CUDA=false` | `true` | Skip installing NVIDIA CUDA toolkit inside the container |
-| `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
-| `--no-vscode` | `INSTALL_VSCODE=false` | `true` | Skip installing Visual Studio Code inside the container |
-| `--antigravity` | `INSTALL_ANTIGRAVITY=true` | `false` | Opt-in install of Google Antigravity App (`/opt/antigravity` + desktop launcher) and Antigravity CLI (`agy`) |
-| `--no-workaround-incus-4543` | `WORKAROUND_INCUS_4543=false` | `auto` | Opt out of the automatic [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `> 7.7.0` and `< 7.8`; pass `--workaround-incus-4543` to force) |
-| `--workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true` | `false` | Build and install `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
+| `--docker` / `--no-docker` | `INSTALL_DOCKER=true\|false` | `true` | Install / skip isolated Docker inside the container |
+| `--cuda` / `--no-cuda` | `INSTALL_CUDA=auto\|true\|false` | `auto` | Install / skip NVIDIA support tools (`cuda-toolkit`, `nvtop`, and `nvidia-container-toolkit` when Docker is enabled); `auto` enables when an NVIDIA GPU is passed through |
+| `--dev-tools` / `--no-dev-tools` | `INSTALL_DEV_TOOLS=true\|false` | `true` | Install / skip dev & build tools (`ssh-agent`, `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
+| `--vscode` / `--no-vscode` | `INSTALL_VSCODE=true\|false` | `true` | Install / skip Visual Studio Code inside the container |
+| `--antigravity` / `--no-antigravity` | `INSTALL_ANTIGRAVITY=true\|false` | `false` | Opt-in install / skip of Google Antigravity App (`/opt/antigravity` + desktop launcher) and Antigravity CLI (`agy`) |
+| `--workaround-incus-4543` / `--no-workaround-incus-4543` | `WORKAROUND_INCUS_4543=auto\|true\|false` | `auto` | Force-enable / opt out of the automatic [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `> 7.7.0` and `< 7.8`) |
+| `--workaround-kpipewire-vulkan` / `--no-workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true\|false` | `false` | Build and install / skip `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
-| `--rpm-cache` | `RPM_CACHE=true` | `false` | Opt-in local host cache for Fedora RPMs & DNF5 metadata (`<repo>/.rpm-cache/fedora-<ver>`, gitignored); attached during provisioning and detached afterward |
+| `--rpm-cache` / `--no-rpm-cache` | `RPM_CACHE=true\|false` | `false` | Enable / disable local host cache for Fedora RPMs & DNF5 metadata (`<repo>/.rpm-cache/fedora-<ver>`, gitignored); attached during provisioning and detached afterward |
 | `--rpm-cache-dir <dir>` | `RPM_CACHE_DIR` | `<repo>/.rpm-cache` | Enable `--rpm-cache` using a custom host directory (per-release `fedora-<ver>` subdir is created inside) |
-| `--recreate` | — | — | Delete an existing container with the same name first |
+| `--recreate` / `--no-recreate` | `RECREATE=true\|false` | `false` | Delete / keep an existing container with the same name (deletion happens after the password prompt) |
+| `--print-command` | — | `false` | Print the full command with all effective options explicitly written out as overrides and exit without modifying anything |
 
 ## More Documentation
 

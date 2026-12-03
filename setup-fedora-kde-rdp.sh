@@ -17,7 +17,7 @@ PROXY_SSH_HOST_PORT="${PROXY_SSH_HOST_PORT:-}"
 LISTEN_ADDRESS="${LISTEN_ADDRESS:-0.0.0.0}"
 FEDORA_VERSION="${FEDORA_VERSION:-45}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
-INSTALL_CUDA="${INSTALL_CUDA:-true}"
+INSTALL_CUDA="${INSTALL_CUDA:-auto}"
 INSTALL_DEV_TOOLS="${INSTALL_DEV_TOOLS:-true}"
 INSTALL_VSCODE="${INSTALL_VSCODE:-true}"
 INSTALL_ANTIGRAVITY="${INSTALL_ANTIGRAVITY:-false}"
@@ -39,6 +39,8 @@ AUTHORIZED_KEY_INPUTS=()
 RESOLVED_AUTHORIZED_KEYS=()
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-auto}"
+WORKAROUND_INCUS_4543_EFFECTIVE=false
+WORKAROUND_INCUS_4543_AUTO_VER=""
 WORKAROUND_INCUS_4543_APPLIED=false
 # <<< END WORKAROUND: lxc/incus#4543
 # >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)
@@ -47,6 +49,7 @@ KPIPEWIRE_VULKAN_REPO="${KPIPEWIRE_VULKAN_REPO:-https://github.com/raldone01/kpi
 KPIPEWIRE_VULKAN_BRANCH="${KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding}"
 # <<< END WORKAROUND: kpipewire-vulkan
 RECREATE=false
+PRINT_COMMAND=false
 
 usage() {
   local prog
@@ -73,8 +76,9 @@ Options:
       --cpu <limit>               Incus CPU limit (e.g. 4, 0-3, 0,2-3; default: unlimited)
       --memory <limit>            Incus memory limit (e.g. 8GiB, 4096MiB, 50%; default: unlimited)
       --storage <size>            Incus root disk size quota (e.g. 40GiB, 100GB; default: unlimited)
-      --egress-only               Attach a host-enforced Incus Network ACL blocking container egress
-                                  to all private/non-public IPv4 & IPv6 ranges (public internet only)
+      --egress-only / --no-egress-only
+                                  Attach / skip a host-enforced Incus Network ACL blocking egress to
+                                  private/non-public IPv4 & IPv6 ranges (default: --no-egress-only)
       --gpu <spec>                GPU passthrough specification (repeatable; default: all):
                                     all            Pass through all physical host GPUs
                                     nvidia         Pass through all NVIDIA GPUs (enables nvidia.runtime)
@@ -89,26 +93,32 @@ Options:
                                     /dev/dri/renderD* Also pass through a specific host render node for VA-API
                                     none              Disable VA-API driver setup
       --no-vaapi                  Alias for --vaapi none
-      --no-docker                 Skip installing isolated Docker inside the container
-      --no-cuda                   Skip installing NVIDIA CUDA toolkit inside the container
-      --no-dev-tools              Skip installing dev & build tools (ssh-agent, git, fastfetch,
-                                  htop, Rust, uv, conda/mamba, and standard C/C++ build tools)
-      --no-vscode                 Skip installing Visual Studio Code inside the container
-      --antigravity               Install Google Antigravity App (/opt/antigravity + desktop
-                                  launcher) and Antigravity CLI (agy) inside the container
-      --no-workaround-incus-4543  Disable automatic lxc/incus#4543 workaround (enabled by default
-                                  for NVIDIA containers on Incus > 7.7.0 and < 7.8)
-      --workaround-incus-4543     Force-enable the lxc/incus#4543 workaround regardless of Incus
-                                  version
-      --workaround-kpipewire-vulkan
-                                  Build and install kpipewire from the vulkan-video-encoding branch
-                                  (raldone01/kpipewire) into /usr/local/lib64 to override stock
-                                  kpipewire with Vulkan Video hardware encoding support
+      --docker / --no-docker      Install / skip isolated Docker inside the container (default: --docker)
+      --cuda / --no-cuda          Install / skip NVIDIA support tools (CUDA toolkit, nvtop, and
+                                  nvidia-container-toolkit when Docker is enabled; default: auto —
+                                  enabled when an NVIDIA GPU is passed through)
+      --dev-tools / --no-dev-tools
+                                  Install / skip dev & build tools (ssh-agent, git, fastfetch, htop,
+                                  Rust, uv, conda/mamba, C/C++ build tools; default: --dev-tools)
+      --vscode / --no-vscode      Install / skip Visual Studio Code inside the container (default: --vscode)
+      --antigravity / --no-antigravity
+                                  Install / skip Google Antigravity App (/opt/antigravity + desktop
+                                  launcher) and CLI (agy) (default: --no-antigravity)
+      --workaround-incus-4543 / --no-workaround-incus-4543
+                                  Force-enable / disable lxc/incus#4543 workaround (default: auto —
+                                  enabled for NVIDIA containers on Incus > 7.7.0 and < 7.8)
+      --workaround-kpipewire-vulkan / --no-workaround-kpipewire-vulkan
+                                  Build and install / skip kpipewire from the vulkan-video-encoding
+                                  branch (raldone01/kpipewire) into /usr/local/lib64 for Vulkan Video
+                                  hardware encoding (default: --no-workaround-kpipewire-vulkan)
       --fedora-version <ver>      Fedora image version from images: remote (default: ${FEDORA_VERSION})
-      --rpm-cache                 Cache downloaded Fedora RPMs & DNF5 metadata in a local host
-                                  folder (<repo>/.rpm-cache/fedora-<ver>) during provisioning
+      --rpm-cache / --no-rpm-cache
+                                  Enable / disable local host Fedora RPM & DNF5 cache
+                                  (<repo>/.rpm-cache/fedora-<ver>) (default: --no-rpm-cache)
       --rpm-cache-dir <dir>       Enable --rpm-cache using a custom host cache directory
-      --recreate                  Delete existing container with the same name first
+      --recreate / --no-recreate  Delete / keep existing container with the same name (default: --no-recreate)
+      --print-command             Print the full command with all effective options explicitly written
+                                  out as overrides and exit without modifying anything
   -h, --help                      Show this help message
 
 Environment variables:
@@ -526,7 +536,7 @@ resolve_authorized_keys() {
   local item file_line before_count
   for item in "${inputs[@]}"; do
     if [[ "$item" == "~/"* ]]; then
-      item="${HOME}/${item#~/}"
+      item="${HOME}/${item#\~/}"
     fi
     if [[ -f "$item" ]]; then
       [[ -r "$item" ]] || err "Authorized key file is not readable: '${item}'"
@@ -793,7 +803,7 @@ resolve_rpm_cache_dir() {
   if [[ "$base" == "~" ]]; then
     base="${HOME}"
   elif [[ "$base" == "~/"* ]]; then
-    base="${HOME}/${base#~/}"
+    base="${HOME}/${base#\~/}"
   fi
 
   if [[ "$base" != /* ]]; then
@@ -913,8 +923,8 @@ install_antigravity_app() {
       xdg-utils \
       libsecret
 
-  retry_cmd "Download and install Google Antigravity App" \
-    incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+  local install_script
+  read -r -d '' install_script <<'REMOTE_EOF' || true
 set -euo pipefail
 arch="$(uname -m)"
 case "$arch" in
@@ -970,6 +980,9 @@ Terminal=false
 EOF
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 REMOTE_EOF
+
+  retry_cmd "Download and install Google Antigravity App" \
+    incus exec "$ct" -- bash -c "$install_script"
 }
 
 install_antigravity_cli() {
@@ -979,8 +992,9 @@ install_antigravity_cli() {
   fi
 
   log "Installing Google Antigravity CLI (agy) for '${user}'..."
+  local cli_script='set -euo pipefail; tmp="$(mktemp)"; trap '\''rm -f "$tmp"'\'' EXIT; curl -fsSL https://antigravity.google/cli/install.sh -o "$tmp"; bash "$tmp"'
   retry_cmd "Install Google Antigravity CLI (agy)" \
-    incus exec "$ct" -- su - "$user" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+    incus exec "$ct" -- su - "$user" -c "$cli_script"
 }
 
 parse_args() {
@@ -1045,6 +1059,10 @@ parse_args() {
         EGRESS_ONLY=true
         shift
         ;;
+      --no-egress-only)
+        EGRESS_ONLY=false
+        shift
+        ;;
       --gpu)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         IFS=',' read -r -a _split_specs <<< "$2"
@@ -1064,16 +1082,32 @@ parse_args() {
         VAAPI_SPEC="none"
         shift
         ;;
+      --docker)
+        INSTALL_DOCKER=true
+        shift
+        ;;
       --no-docker)
         INSTALL_DOCKER=false
+        shift
+        ;;
+      --cuda)
+        INSTALL_CUDA=true
         shift
         ;;
       --no-cuda)
         INSTALL_CUDA=false
         shift
         ;;
+      --dev-tools)
+        INSTALL_DEV_TOOLS=true
+        shift
+        ;;
       --no-dev-tools)
         INSTALL_DEV_TOOLS=false
+        shift
+        ;;
+      --vscode)
+        INSTALL_VSCODE=true
         shift
         ;;
       --no-vscode)
@@ -1082,6 +1116,10 @@ parse_args() {
         ;;
       --antigravity)
         INSTALL_ANTIGRAVITY=true
+        shift
+        ;;
+      --no-antigravity)
+        INSTALL_ANTIGRAVITY=false
         shift
         ;;
       # >>> BEGIN WORKAROUND: lxc/incus#4543
@@ -1099,6 +1137,10 @@ parse_args() {
         WORKAROUND_KPIPEWIRE_VULKAN=true
         shift
         ;;
+      --no-workaround-kpipewire-vulkan)
+        WORKAROUND_KPIPEWIRE_VULKAN=false
+        shift
+        ;;
       # <<< END WORKAROUND: kpipewire-vulkan
       --fedora-version)
         [[ $# -ge 2 ]] || err "Missing value for $1"
@@ -1109,6 +1151,11 @@ parse_args() {
         RPM_CACHE=true
         shift
         ;;
+      --no-rpm-cache)
+        RPM_CACHE=false
+        RPM_CACHE_DIR=""
+        shift
+        ;;
       --rpm-cache-dir)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         RPM_CACHE=true
@@ -1117,6 +1164,14 @@ parse_args() {
         ;;
       --recreate)
         RECREATE=true
+        shift
+        ;;
+      --no-recreate)
+        RECREATE=false
+        shift
+        ;;
+      --print-command)
+        PRINT_COMMAND=true
         shift
         ;;
       -h|--help)
@@ -1208,9 +1263,174 @@ validate_inputs() {
   esac
 }
 
+resolve_effective_options() {
+  case "${INSTALL_CUDA,,}" in
+    auto)
+      if [[ "$NVIDIA_ENABLED" == true ]]; then
+        INSTALL_CUDA=true
+      else
+        INSTALL_CUDA=false
+      fi
+      ;;
+    true|false)
+      INSTALL_CUDA="${INSTALL_CUDA,,}"
+      ;;
+    *)
+      err "Invalid INSTALL_CUDA value '${INSTALL_CUDA}'. Use auto, true, or false."
+      ;;
+  esac
+
+  # >>> BEGIN WORKAROUND: lxc/incus#4543
+  case "${WORKAROUND_INCUS_4543,,}" in
+    auto)
+      local incus_ver=""
+      incus_ver="$(get_host_incus_version 2>/dev/null || true)"
+      if [[ "$NVIDIA_ENABLED" == true && -n "$incus_ver" ]] && incus_version_affected_by_4543 "$incus_ver"; then
+        WORKAROUND_INCUS_4543_EFFECTIVE=true
+        WORKAROUND_INCUS_4543_AUTO_VER="$incus_ver"
+      else
+        WORKAROUND_INCUS_4543_EFFECTIVE=false
+        WORKAROUND_INCUS_4543_AUTO_VER=""
+      fi
+      ;;
+    true)
+      WORKAROUND_INCUS_4543_EFFECTIVE=true
+      WORKAROUND_INCUS_4543_AUTO_VER=""
+      ;;
+    false)
+      WORKAROUND_INCUS_4543_EFFECTIVE=false
+      WORKAROUND_INCUS_4543_AUTO_VER=""
+      ;;
+    *)
+      err "Invalid WORKAROUND_INCUS_4543 value '${WORKAROUND_INCUS_4543}'. Use auto, true, or false."
+      ;;
+  esac
+  # <<< END WORKAROUND: lxc/incus#4543
+}
+
+print_resolved_command() {
+  local prog="${1:-${BASH_SOURCE[0]}}"
+  local -a cmd=("$prog")
+  local key spec
+
+  cmd+=(--name "$CONTAINER_NAME")
+  cmd+=(--user "$USERNAME")
+  for key in "${AUTHORIZED_KEY_INPUTS[@]}"; do
+    cmd+=(--authorized-key "$key")
+  done
+  cmd+=(--resolution "$RESOLUTION")
+  cmd+=(--scale "$SCALE")
+  if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
+    cmd+=(--proxy-rdp-host-port "$PROXY_RDP_HOST_PORT")
+  fi
+  if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
+    cmd+=(--proxy-ssh-host-port "$PROXY_SSH_HOST_PORT")
+  fi
+  cmd+=(--listen-address "$LISTEN_ADDRESS")
+  if [[ -n "$CPU_LIMIT" ]]; then
+    cmd+=(--cpu "$CPU_LIMIT")
+  fi
+  if [[ -n "$MEMORY_LIMIT" ]]; then
+    cmd+=(--memory "$MEMORY_LIMIT")
+  fi
+  if [[ -n "$STORAGE_LIMIT" ]]; then
+    cmd+=(--storage "$STORAGE_LIMIT")
+  fi
+  if [[ "$EGRESS_ONLY" == true ]]; then
+    cmd+=(--egress-only)
+  else
+    cmd+=(--no-egress-only)
+  fi
+
+  if [[ ${#GPU_SPECS[@]} -eq 1 && "${GPU_SPECS[0],,}" == "none" ]]; then
+    cmd+=(--no-gpu)
+  else
+    for spec in "${GPU_SPECS[@]}"; do
+      cmd+=(--gpu "$spec")
+    done
+  fi
+
+  if [[ "${VAAPI_SPEC,,}" == "none" ]]; then
+    cmd+=(--no-vaapi)
+  else
+    cmd+=(--vaapi "$VAAPI_SPEC")
+  fi
+
+  if [[ "$INSTALL_DOCKER" == true ]]; then
+    cmd+=(--docker)
+  else
+    cmd+=(--no-docker)
+  fi
+  if [[ "$INSTALL_CUDA" == true ]]; then
+    cmd+=(--cuda)
+  else
+    cmd+=(--no-cuda)
+  fi
+  if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
+    cmd+=(--dev-tools)
+  else
+    cmd+=(--no-dev-tools)
+  fi
+  if [[ "$INSTALL_VSCODE" == true ]]; then
+    cmd+=(--vscode)
+  else
+    cmd+=(--no-vscode)
+  fi
+  if [[ "$INSTALL_ANTIGRAVITY" == true ]]; then
+    cmd+=(--antigravity)
+  else
+    cmd+=(--no-antigravity)
+  fi
+  # >>> BEGIN WORKAROUND: lxc/incus#4543
+  if [[ "$WORKAROUND_INCUS_4543_EFFECTIVE" == true ]]; then
+    cmd+=(--workaround-incus-4543)
+  else
+    cmd+=(--no-workaround-incus-4543)
+  fi
+  # <<< END WORKAROUND: lxc/incus#4543
+  # >>> BEGIN WORKAROUND: kpipewire-vulkan
+  if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
+    cmd+=(--workaround-kpipewire-vulkan)
+  else
+    cmd+=(--no-workaround-kpipewire-vulkan)
+  fi
+  # <<< END WORKAROUND: kpipewire-vulkan
+  cmd+=(--fedora-version "$FEDORA_VERSION")
+  if [[ "$RPM_CACHE" == true ]]; then
+    if [[ -n "$RPM_CACHE_DIR" ]]; then
+      cmd+=(--rpm-cache-dir "$RPM_CACHE_DIR")
+    else
+      cmd+=(--rpm-cache)
+    fi
+  else
+    cmd+=(--no-rpm-cache)
+  fi
+  if [[ "$RECREATE" == true ]]; then
+    cmd+=(--recreate)
+  else
+    cmd+=(--no-recreate)
+  fi
+
+  local out="" arg
+  for arg in "${cmd[@]}"; do
+    if [[ -n "$out" ]]; then
+      out+=" "
+    fi
+    out+="$(printf '%q' "$arg")"
+  done
+  printf '%s\n' "$out"
+}
+
 main() {
   parse_args "$@"
   validate_inputs
+
+  if [[ "$PRINT_COMMAND" == true ]]; then
+    resolve_gpu_specs
+    resolve_effective_options
+    print_resolved_command "$0"
+    return 0
+  fi
 
 # Check Incus availability
 command -v incus >/dev/null 2>&1 || err "'incus' CLI not found. Install Incus first."
@@ -1219,8 +1439,9 @@ if ! incus info >/dev/null 2>&1; then
   err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
 fi
 
-# Resolve GPU, VA-API, SSH authorized key, and RPM cache specs up-front so invalid inputs fail fast
+# Resolve GPU, effective toggle options, VA-API, SSH authorized key, and RPM cache specs up-front so invalid inputs fail fast
 resolve_gpu_specs
+resolve_effective_options
 resolve_vaapi_support
 resolve_authorized_keys
 resolve_rpm_cache_dir
@@ -1231,14 +1452,9 @@ if [[ "$NVIDIA_ENABLED" == true ]]; then
   fi
 fi
 
-# Check if container already exists
-if incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
-  if [[ "$RECREATE" == true ]]; then
-    log "Deleting existing container '$CONTAINER_NAME' (--recreate)..."
-    incus delete -f "$CONTAINER_NAME"
-  else
-    err "Container '$CONTAINER_NAME' already exists. Pass --recreate to replace it or choose another --name."
-  fi
+# Fail fast if container already exists and --recreate was not requested
+if [[ "$RECREATE" != true ]] && incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
+  err "Container '$CONTAINER_NAME' already exists. Pass --recreate to replace it or choose another --name."
 fi
 
 # Warn if any requested host proxy port is already bound
@@ -1275,6 +1491,11 @@ printf '%s\n' "$USER_PASSWORD" > "$TMP_USER_PASS_FILE"
 unset USER_PASSWORD
 if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -gt 0 ]]; then
   printf '%s\n' "${RESOLVED_AUTHORIZED_KEYS[@]}" > "$TMP_AUTH_KEYS_FILE"
+fi
+
+if [[ "$RECREATE" == true ]] && incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
+  log "Deleting existing container '$CONTAINER_NAME' (--recreate)..."
+  incus delete -f "$CONTAINER_NAME"
 fi
 
 log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
@@ -1552,16 +1773,16 @@ ldconfig
 REMOTE_EOF
 fi
 
-# Install nvtop whenever NVIDIA GPU passthrough or CUDA is enabled.
-if [[ "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ]]; then
+# Install nvtop alongside NVIDIA CUDA/compute tools.
+if [[ "$INSTALL_CUDA" == true ]]; then
   log "Installing nvtop for NVIDIA GPU monitoring..."
   retry_cmd "Install nvtop" \
     incus exec "$CONTAINER_NAME" -- dnf install -y nvtop
 fi
 
 # Install NVIDIA Container Toolkit inside the container so nested Docker can use --gpus all
-# whenever Docker is enabled alongside NVIDIA GPU passthrough or CUDA.
-if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then
+# whenever Docker and NVIDIA support tools (--cuda / auto on NVIDIA passthrough) are enabled.
+if [[ "$INSTALL_DOCKER" == true && "$INSTALL_CUDA" == true ]]; then
   log "Installing NVIDIA Container Toolkit for nested Docker GPU passthrough..."
   retry_cmd "Download NVIDIA Container Toolkit repo" \
     incus exec "$CONTAINER_NAME" -- curl -fsSL --connect-timeout 15 \

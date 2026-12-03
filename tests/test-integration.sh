@@ -186,9 +186,6 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   if [[ "$SKIP_LIMITS" != true ]]; then
     PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
   fi
-  if ! host_has_nvidia_gpu; then
-    PROVISION_CMD+=(--no-cuda)
-  fi
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo 2>/dev/null | grep -q 'VK_KHR_video_encode_h264'; then
     PROVISION_CMD+=(--workaround-kpipewire-vulkan)
@@ -519,6 +516,7 @@ else
       CUDA_BIN_BUILT=false
       if ct_exec test -x /usr/local/cuda/bin/nvcc; then
         assert_succeeds "CUDA nvcc --version works" ct_user_exec 'nvcc --version >/dev/null'
+        assert_succeeds "nvtop is installed in container" ct_user_exec 'command -v nvtop >/dev/null'
         if [[ -f "${SCRIPT_DIR}/helpers/cuda-vector-add.cu" ]]; then
           incus file push "${SCRIPT_DIR}/helpers/cuda-vector-add.cu" "${TARGET_CONTAINER}/tmp/cuda-vector-add.cu" --mode=0644
           NVCC_OUT=""
@@ -534,15 +532,12 @@ else
           fail "CUDA vector-add helper exists" "missing tests/helpers/cuda-vector-add.cu"
         fi
       else
-        skip "CUDA toolkit & GPU compute checks" "CUDA toolkit not installed in container (--no-cuda)"
+        skip "CUDA toolkit, nvtop & GPU compute checks" "NVIDIA support tools not installed in container (--no-cuda)"
       fi
-
-      assert_succeeds "nvtop is installed in container" \
-        ct_user_exec 'command -v nvtop >/dev/null'
 
       if [[ "$SKIP_DOCKER" == true ]]; then
         skip "Docker NVIDIA GPU passthrough checks" "skipped by flag (--skip-docker)"
-      elif ct_exec rpm -q moby-engine >/dev/null 2>&1; then
+      elif ct_exec rpm -q moby-engine >/dev/null 2>&1 && ct_exec rpm -q nvidia-container-toolkit >/dev/null 2>&1; then
         assert_succeeds "nvidia-container-toolkit is installed in container" \
           ct_exec rpm -q nvidia-container-toolkit
         assert_succeeds "Docker daemon configured with nvidia runtime" \

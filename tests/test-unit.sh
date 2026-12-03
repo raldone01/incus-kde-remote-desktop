@@ -29,7 +29,10 @@ assert_contains "--help documents --proxy-ssh-host-port" "$HELP_OUT" "--proxy-ss
 assert_contains "--help documents --no-dev-tools" "$HELP_OUT" "--no-dev-tools"
 assert_contains "--help documents --no-vscode" "$HELP_OUT" "--no-vscode"
 assert_contains "--help documents --antigravity" "$HELP_OUT" "--antigravity"
+assert_contains "--help documents --no-antigravity" "$HELP_OUT" "--no-antigravity"
+assert_contains "--help documents --cuda" "$HELP_OUT" "--cuda"
 assert_contains "--help documents --no-workaround-incus-4543" "$HELP_OUT" "--no-workaround-incus-4543"
+assert_contains "--help documents --print-command" "$HELP_OUT" "--print-command"
 assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
 assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
@@ -53,12 +56,44 @@ assert_fails "normalize_pci_addr rejects garbage" \
 section "CLI Argument Parsing & Defaults"
 
 assert_eq "default flags match expectations" \
-  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|true|true|true|false|all|auto|auto|false" \
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|all|auto|auto|false" \
   "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
 assert_eq "opt-out and opt-in flags toggle optional components" \
   "false|false|false|false|true|none|none|false|true" \
   "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --no-gpu --no-vaapi --no-workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+
+assert_eq "positive and negative toggle pairs override earlier flags (last wins)" \
+  "true|true|true|true|false|false|false|false|false" \
+  "$(run_sourced 'parse_args --no-docker --docker --no-cuda --cuda --no-dev-tools --dev-tools --no-vscode --vscode --antigravity --no-antigravity --egress-only --no-egress-only --workaround-kpipewire-vulkan --no-workaround-kpipewire-vulkan --rpm-cache --no-rpm-cache --recreate --no-recreate; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$EGRESS_ONLY" "$WORKAROUND_KPIPEWIRE_VULKAN" "$RPM_CACHE" "$RECREATE"')"
+
+assert_eq "INSTALL_CUDA auto resolves to false when no NVIDIA GPU is passed through" \
+  "false" \
+  "$(run_sourced 'parse_args --no-gpu; NVIDIA_ENABLED=false; resolve_effective_options; printf "%s" "$INSTALL_CUDA"')"
+
+assert_eq "INSTALL_CUDA auto resolves to true when an NVIDIA GPU is passed through" \
+  "true" \
+  "$(run_sourced 'parse_args; NVIDIA_ENABLED=true; resolve_effective_options; printf "%s" "$INSTALL_CUDA"')"
+
+assert_eq "--no-cuda overrides NVIDIA auto-enable" \
+  "false" \
+  "$(run_sourced 'parse_args --no-cuda; NVIDIA_ENABLED=true; resolve_effective_options; printf "%s" "$INSTALL_CUDA"')"
+
+assert_eq "--cuda forces enable without NVIDIA GPU" \
+  "true" \
+  "$(run_sourced 'parse_args --no-gpu --cuda; NVIDIA_ENABLED=false; resolve_effective_options; printf "%s" "$INSTALL_CUDA"')"
+
+PRINTED_CMD="$("$SETUP_SCRIPT" --print-command --no-gpu -n pinned-box -u alice --antigravity)"
+assert_contains "--print-command outputs explicit --name" "$PRINTED_CMD" "--name pinned-box"
+assert_contains "--print-command outputs explicit --no-cuda when no NVIDIA GPU" "$PRINTED_CMD" "--no-cuda"
+assert_contains "--print-command outputs explicit --docker" "$PRINTED_CMD" "--docker"
+assert_contains "--print-command outputs explicit --antigravity" "$PRINTED_CMD" "--antigravity"
+assert_contains "--print-command outputs explicit --no-egress-only" "$PRINTED_CMD" "--no-egress-only"
+assert_contains "--print-command outputs explicit --no-rpm-cache" "$PRINTED_CMD" "--no-rpm-cache"
+assert_contains "--print-command outputs explicit --no-recreate" "$PRINTED_CMD" "--no-recreate"
+assert_eq "--print-command round-trips cleanly back into parse_args" \
+  "pinned-box|alice|none|true|false|true|true|true|false|false|false|false" \
+  "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
 
 assert_eq "--workaround-incus-4543 force-enables workaround" \
   "true" \
@@ -107,9 +142,9 @@ assert_eq "--rpm-cache-dir enables cache and resolves custom path with Fedora ve
   "true|/tmp/custom-rpm-cache/fedora-44" \
   "$(run_sourced 'parse_args --rpm-cache-dir /tmp/custom-rpm-cache/ --fedora-version 44; resolve_rpm_cache_dir; printf "%s|%s" "$RPM_CACHE" "$RESOLVED_RPM_CACHE_DIR"')"
 
-assert_eq "--rpm-cache-dir expands leading tilde" \
+assert_eq "--rpm-cache-dir expands literal leading tilde" \
   "${HOME}/my-rpm-cache/fedora-45" \
-  "$(run_sourced 'parse_args --rpm-cache-dir ~/my-rpm-cache; resolve_rpm_cache_dir; printf "%s" "$RESOLVED_RPM_CACHE_DIR"')"
+  "$(run_sourced 'parse_args --rpm-cache-dir "~/my-rpm-cache"; resolve_rpm_cache_dir; printf "%s" "$RESOLVED_RPM_CACHE_DIR"')"
 
 assert_fails "parse_args rejects missing argument value for --rpm-cache-dir" \
   run_sourced 'parse_args --rpm-cache-dir'
@@ -224,6 +259,9 @@ assert_eq "resolve_authorized_keys loads file, literal, options, env, and dedupl
   "$(SSH_AUTHORIZED_KEYS="ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAITestKeyFour user4@host" \
     run_sourced "parse_args -k '${TMP_KEY_FILE}' -k 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOne user1@host' -k 'restrict,port-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyThree user3@host'; resolve_authorized_keys; printf '%s' \"\${#RESOLVED_AUTHORIZED_KEYS[@]}\"")"
 
+assert_eq "resolve_authorized_keys expands literal leading tilde" "2" \
+  "$(TMP_FAKE_HOME="$(mktemp -d)" && mkdir -p "${TMP_FAKE_HOME}/.ssh" && cp "$TMP_KEY_FILE" "${TMP_FAKE_HOME}/.ssh/id_test.pub" && HOME="$TMP_FAKE_HOME" run_sourced 'parse_args -k "~/.ssh/id_test.pub"; resolve_authorized_keys; printf "%s" "${#RESOLVED_AUTHORIZED_KEYS[@]}"' && rm -rf "$TMP_FAKE_HOME")"
+
 assert_fails "resolve_authorized_keys rejects missing key file" \
   run_sourced 'parse_args -k /nonexistent/path/id_ed25519.pub; resolve_authorized_keys'
 assert_fails "resolve_authorized_keys rejects invalid key text" \
@@ -288,9 +326,12 @@ assert_contains "htop package included in dev tools" "$SCRIPT_TEXT" "    htop \\
 assert_contains "uv package included in dev tools" "$SCRIPT_TEXT" "    uv \\"
 assert_contains "conda package included in dev tools" "$SCRIPT_TEXT" "    conda \\"
 assert_contains "mamba package included in dev tools" "$SCRIPT_TEXT" "    mamba \\"
-assert_contains "nvtop installed when NVIDIA or CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ]]; then'
+assert_contains "nvtop installed when INSTALL_CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_CUDA" == true ]]; then'
 assert_contains "nvtop package installed via dnf" "$SCRIPT_TEXT" "dnf install -y nvtop"
-assert_contains "nvidia-container-toolkit installed for Docker when NVIDIA or CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then'
+assert_contains "nvidia-container-toolkit installed for Docker when INSTALL_CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_DOCKER" == true && "$INSTALL_CUDA" == true ]]; then'
+assert_not_contains "install_antigravity_app does not feed heredoc directly to retry_cmd" "$SCRIPT_TEXT" 'retry_cmd "Download and install Google Antigravity App" \'$'\n''    incus exec "$ct" -- bash -s <<'
+assert_contains "install_antigravity_cli uses set -euo pipefail" "$SCRIPT_TEXT" 'set -euo pipefail; tmp="$(mktemp)"'
+assert_not_contains "no unescaped tilde stripping bug (#~/)" "$SCRIPT_TEXT" '#~/}'
 assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ctk runtime configure --runtime=docker"
 assert_contains "nvidia-container-runtime sets no-cgroups = true" "$SCRIPT_TEXT" "no-cgroups = true"
 assert_contains "kpipewire-vulkan workaround function present" "$SCRIPT_TEXT" "apply_kpipewire_vulkan_workaround()"

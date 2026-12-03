@@ -39,7 +39,7 @@ Internal architecture, verification commands, service management, and maintenanc
     - **Other DRM nodes:** Probed with host `vainfo` (if installed) for `VAEntrypointEncSlice` / `VAEntrypointEncSliceLP` / `VAEntrypointVLD` before enabling.
   - CUDA installation probes NVIDIA's Fedora CUDA repositories stepping down from `$FEDORA_VERSION` to `40` and picks the newest release publishing `cuda-toolkit`. Only `cuda-toolkit` is installed — never the `cuda` / `nvidia-driver` metapackages — so host driver libraries injected by `nvidia.runtime=true` are never shadowed.
   - Environment wiring is placed in `/etc/profile.d/cuda.sh`, `/etc/ld.so.conf.d/cuda.conf`, and `~/.config/environment.d/cuda.conf`.
-  - Installs `nvtop` whenever NVIDIA GPU passthrough (`NVIDIA_ENABLED=true`) or CUDA (`INSTALL_CUDA=true`) is enabled.
+  - Gated by `INSTALL_CUDA` (`--cuda` / `--no-cuda`, default `auto`, which resolves to `true` when an NVIDIA GPU is passed through and `false` otherwise): installs `cuda-toolkit`, `nvtop`, and (when Docker is enabled) `nvidia-container-toolkit`.
 - **Isolated Docker:**
   - Configured before first boot with `security.nesting=true`, `security.syscalls.intercept.mknod=true`, and `security.syscalls.intercept.setxattr=true`.
   - Installs Fedora's `moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`, `containerd`, `fuse-overlayfs`, and `iptables-nft`, running an independent `dockerd` inside the container.
