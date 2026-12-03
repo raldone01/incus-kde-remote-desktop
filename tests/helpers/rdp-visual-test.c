@@ -26,6 +26,10 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 #include <freerdp/addin.h>
 #include <freerdp/channels/channels.h>
 #include <freerdp/client.h>
@@ -37,6 +41,9 @@
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
 #include <winpr/synch.h>
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 typedef struct {
     int r, g, b;
