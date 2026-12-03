@@ -12,8 +12,23 @@ source "${SETUP_SCRIPT}"
 
 TARGET_CONTAINER=""
 TARGET_USER="kdeuser"
+TARGET_PASSWORD=""
 KEEP_CONTAINER=false
 PROVISION_EXTRA_ARGS=()
+
+# Slow tests are opt-in (pass --all or individual --with-* flags)
+WITH_REBOOT=false
+WITH_RDP_VISUAL=false
+WITH_DOCKER_RUN=false
+
+# Test group opt-outs for faster targeted iteration
+SKIP_KRDP=false
+SKIP_SSH=false
+SKIP_PROXIES=false
+SKIP_DEV_TOOLS=false
+SKIP_VSCODE=false
+SKIP_DOCKER=false
+SKIP_GPU=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -25,8 +40,58 @@ while [[ $# -gt 0 ]]; do
       TARGET_USER="$2"
       shift 2
       ;;
+    --password)
+      TARGET_PASSWORD="$2"
+      shift 2
+      ;;
     --keep-container)
       KEEP_CONTAINER=true
+      shift
+      ;;
+    --with-reboot)
+      WITH_REBOOT=true
+      shift
+      ;;
+    --with-rdp-visual)
+      WITH_RDP_VISUAL=true
+      shift
+      ;;
+    --with-docker-run)
+      WITH_DOCKER_RUN=true
+      shift
+      ;;
+    --all)
+      WITH_REBOOT=true
+      WITH_RDP_VISUAL=true
+      WITH_DOCKER_RUN=true
+      shift
+      ;;
+    --skip-krdp)
+      SKIP_KRDP=true
+      shift
+      ;;
+    --skip-ssh)
+      SKIP_SSH=true
+      shift
+      ;;
+    --skip-proxies)
+      SKIP_PROXIES=true
+      shift
+      ;;
+    --skip-dev-tools)
+      SKIP_DEV_TOOLS=true
+      shift
+      ;;
+    --skip-vscode)
+      SKIP_VSCODE=true
+      shift
+      ;;
+    --skip-docker)
+      SKIP_DOCKER=true
+      shift
+      ;;
+    --skip-gpu)
+      SKIP_GPU=true
       shift
       ;;
     --)
@@ -59,7 +124,7 @@ CREATED_EPHEMERAL=false
 TMP_TEST_DIR="$(mktemp -d)"
 TEST_SSH_KEY="${TMP_TEST_DIR}/id_ed25519"
 TEST_SSH_PUB="${TEST_SSH_KEY}.pub"
-TEST_PASSWORD="TestPass-$(date +%s)"
+TEST_PASSWORD="${TARGET_PASSWORD:-TestPass-$(date +%s)}"
 TEST_RDP_PROXY_PORT=""
 TEST_SSH_PROXY_PORT=""
 
@@ -135,83 +200,361 @@ ct_user_exec() {
   incus exec "$TARGET_CONTAINER" -- su - "$TARGET_USER" -c "$cmd"
 }
 
+get_container_ip() {
+  ct_exec bash -c "ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if (\$i==\"src\") {print \$(i+1); exit}}'" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# 1. Core Services: Plasma Wayland & KRdp (PAM Auth)
+# ---------------------------------------------------------------------------
 section "Core Services: Plasma Wayland & KRdp (PAM Auth)"
 
-assert_succeeds "plasma-headless-session.service is active" \
-  ct_exec systemctl --user -M "${TARGET_USER}@" is-active plasma-headless-session.service
+if [[ "$SKIP_KRDP" == true ]]; then
+  skip "Plasma & KRdp checks" "skipped by flag (--skip-krdp)"
+else
+  assert_succeeds "plasma-headless-session.service is active" \
+    ct_exec systemctl --user -M "${TARGET_USER}@" is-active plasma-headless-session.service
 
-assert_succeeds "app-org.kde.krdpserver.service is active" \
-  ct_exec systemctl --user -M "${TARGET_USER}@" is-active app-org.kde.krdpserver.service
+  assert_succeeds "app-org.kde.krdpserver.service is active" \
+    ct_exec systemctl --user -M "${TARGET_USER}@" is-active app-org.kde.krdpserver.service
 
-assert_succeeds "KRdp is listening on container port 3389" \
-  ct_exec bash -c "ss -tln | grep -q ':3389 '"
+  assert_succeeds "KRdp is listening on container port 3389" \
+    ct_exec bash -c "ss -tln | grep -q ':3389 '"
 
-KRDP_CMDLINE="$(ct_exec bash -c 'tr "\0" " " < /proc/$(pgrep -x krdpserver | head -n 1)/cmdline' 2>/dev/null || true)"
-assert_not_contains "krdpserver cmdline has no --password" "$KRDP_CMDLINE" "--password"
-assert_not_contains "krdpserver cmdline has no --username" "$KRDP_CMDLINE" "--username"
+  KRDP_CMDLINE="$(ct_exec bash -c 'tr "\0" " " < /proc/$(pgrep -x krdpserver | head -n 1)/cmdline' 2>/dev/null || true)"
+  assert_not_contains "krdpserver cmdline has no --password" "$KRDP_CMDLINE" "--password"
+  assert_not_contains "krdpserver cmdline has no --username" "$KRDP_CMDLINE" "--username"
 
-KRDP_RC="$(ct_exec cat "/home/${TARGET_USER}/.config/krdpserverrc" 2>/dev/null || true)"
-assert_contains "krdpserverrc enables SystemUserEnabled=true" "$KRDP_RC" "SystemUserEnabled=true"
+  KRDP_RC="$(ct_exec cat "/home/${TARGET_USER}/.config/krdpserverrc" 2>/dev/null || true)"
+  assert_contains "krdpserverrc enables SystemUserEnabled=true" "$KRDP_RC" "SystemUserEnabled=true"
 
-assert_succeeds "no plaintext password.txt exists" \
-  ct_exec test ! -e "/home/${TARGET_USER}/.config/krdp/password.txt"
+  assert_succeeds "no plaintext password.txt exists" \
+    ct_exec test ! -e "/home/${TARGET_USER}/.config/krdp/password.txt"
 
-PERM_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore Lookup ss kde-authorized remote-desktop' 2>/dev/null || true)"
-assert_contains "org.kde.krdpserver pre-authorized in portal PermissionStore" "$PERM_OUT" "org.kde.krdpserver"
+  PERM_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore Lookup ss kde-authorized remote-desktop' 2>/dev/null || true)"
+  assert_contains "org.kde.krdpserver pre-authorized in portal PermissionStore" "$PERM_OUT" "org.kde.krdpserver"
+fi
 
+# ---------------------------------------------------------------------------
+# 2. Hardened OpenSSH Server (sshd)
+# ---------------------------------------------------------------------------
 section "Hardened OpenSSH Server (sshd)"
 
-assert_succeeds "sshd.service is enabled on boot" \
-  ct_exec systemctl is-enabled sshd.service
-
-assert_succeeds "sshd.service is active" \
-  ct_exec systemctl is-active sshd.service
-
-assert_succeeds "sshd is listening on container port 22" \
-  ct_exec bash -c "ss -tln | grep -q ':22 '"
-
-SSHD_T="$(ct_exec sshd -T 2>/dev/null || true)"
-assert_contains "sshd effective config: port 22" "$SSHD_T" "port 22"
-assert_contains "sshd effective config: permitrootlogin no" "$SSHD_T" "permitrootlogin no"
-assert_contains "sshd effective config: passwordauthentication no" "$SSHD_T" "passwordauthentication no"
-assert_contains "sshd effective config: kbdinteractiveauthentication no" "$SSHD_T" "kbdinteractiveauthentication no"
-assert_contains "sshd effective config: pubkeyauthentication yes" "$SSHD_T" "pubkeyauthentication yes"
-assert_contains "sshd effective config: authenticationmethods publickey" "$SSHD_T" "authenticationmethods publickey"
-
-if [[ -f "$TEST_SSH_KEY" ]] && command -v ssh >/dev/null 2>&1; then
-  CONTAINER_IP="$(ct_exec bash -c "ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if (\$i==\"src\") {print \$(i+1); exit}}'" 2>/dev/null || true)"
-  if [[ -n "$CONTAINER_IP" ]]; then
-    assert_eq "SSH login succeeds with authorized key" "$TARGET_USER" \
-      "$(ssh -i "$TEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "${TARGET_USER}@${CONTAINER_IP}" whoami 2>/dev/null || true)"
-    assert_fails "SSH login rejected for root" \
-      ssh -i "$TEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "root@${CONTAINER_IP}" whoami
-    assert_fails "SSH login rejected without key (password auth disabled)" \
-      ssh -o BatchMode=yes -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "${TARGET_USER}@${CONTAINER_IP}" whoami
-  else
-    skip "live SSH client tests" "could not determine container IPv4 address"
-  fi
+if [[ "$SKIP_SSH" == true ]]; then
+  skip "OpenSSH server checks" "skipped by flag (--skip-ssh)"
 else
-  skip "live SSH client tests" "requires ephemeral test key and host 'ssh' client"
+  assert_succeeds "sshd.service is enabled on boot" \
+    ct_exec systemctl is-enabled sshd.service
+
+  assert_succeeds "sshd.service is active" \
+    ct_exec systemctl is-active sshd.service
+
+  assert_succeeds "sshd is listening on container port 22" \
+    ct_exec bash -c "ss -tln | grep -q ':22 '"
+
+  SSHD_T="$(ct_exec sshd -T 2>/dev/null || true)"
+  SSHD_T="${SSHD_T,,}"
+  assert_contains "sshd effective config: port 22" "$SSHD_T" "port 22"
+  assert_contains "sshd effective config: permitrootlogin no" "$SSHD_T" "permitrootlogin no"
+  assert_contains "sshd effective config: passwordauthentication no" "$SSHD_T" "passwordauthentication no"
+  assert_contains "sshd effective config: kbdinteractiveauthentication no" "$SSHD_T" "kbdinteractiveauthentication no"
+  assert_contains "sshd effective config: pubkeyauthentication yes" "$SSHD_T" "pubkeyauthentication yes"
+  assert_contains "sshd effective config: authenticationmethods publickey" "$SSHD_T" "authenticationmethods publickey"
+
+  if [[ -f "$TEST_SSH_KEY" ]] && command -v ssh >/dev/null 2>&1; then
+    CONTAINER_IP="$(get_container_ip)"
+    if [[ -n "$CONTAINER_IP" ]]; then
+      assert_eq "SSH login succeeds with authorized key" "$TARGET_USER" \
+        "$(ssh -i "$TEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "${TARGET_USER}@${CONTAINER_IP}" whoami 2>/dev/null || true)"
+      assert_fails "SSH login rejected for root" \
+        ssh -i "$TEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "root@${CONTAINER_IP}" whoami
+      assert_fails "SSH login rejected without key (password auth disabled)" \
+        ssh -o BatchMode=yes -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "${TARGET_USER}@${CONTAINER_IP}" whoami
+    else
+      skip "live SSH client tests" "could not determine container IPv4 address"
+    fi
+  else
+    skip "live SSH client tests" "requires ephemeral test key and host 'ssh' client"
+  fi
 fi
 
+# ---------------------------------------------------------------------------
+# 3. Optional Host Proxy Devices
+# ---------------------------------------------------------------------------
 section "Optional Host Proxy Devices"
 
-DEV_LIST="$(incus config device list "$TARGET_CONTAINER" 2>/dev/null || true)"
-if grep -qx "rdp" <<< "$DEV_LIST"; then
-  pass "Incus 'rdp' host proxy device attached"
+if [[ "$SKIP_PROXIES" == true ]]; then
+  skip "host proxy device checks" "skipped by flag (--skip-proxies)"
 else
-  skip "Incus 'rdp' host proxy device" "container was not provisioned with --proxy-rdp-host-port"
+  DEV_LIST="$(incus config device list "$TARGET_CONTAINER" 2>/dev/null || true)"
+  if grep -qx "rdp" <<< "$DEV_LIST"; then
+    pass "Incus 'rdp' host proxy device attached"
+  else
+    skip "Incus 'rdp' host proxy device" "container was not provisioned with --proxy-rdp-host-port"
+  fi
+
+  if grep -qx "ssh" <<< "$DEV_LIST"; then
+    pass "Incus 'ssh' host proxy device attached"
+  else
+    skip "Incus 'ssh' host proxy device" "container was not provisioned with --proxy-ssh-host-port"
+  fi
 fi
 
-if grep -qx "ssh" <<< "$DEV_LIST"; then
-  pass "Incus 'ssh' host proxy device attached"
+# ---------------------------------------------------------------------------
+# 4. Dev Tools, uv, conda/mamba, ssh-agent & VS Code
+# ---------------------------------------------------------------------------
+section "Dev Tools, uv, conda/mamba, ssh-agent & VS Code"
+
+if [[ "$SKIP_DEV_TOOLS" == true ]]; then
+  skip "dev tools & ssh-agent checks" "skipped by flag (--skip-dev-tools)"
+elif ct_exec rpm -q git fastfetch rust cargo uv conda mamba >/dev/null 2>&1; then
+  assert_succeeds "git, fastfetch, uv, conda, mamba, rust, and C/C++ build tools installed" \
+    ct_user_exec 'command -v git fastfetch uv conda mamba micromamba rustc cargo clippy-driver rustfmt gcc g++ clang make cmake ninja meson >/dev/null'
+  assert_succeeds "ssh-agent.socket is active" \
+    ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
+  assert_succeeds "SSH_AUTH_SOCK is exported in login shell" \
+    ct_user_exec '[[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]'
 else
-  skip "Incus 'ssh' host proxy device" "container was not provisioned with --proxy-ssh-host-port"
+  skip "dev tools & ssh-agent checks" "dev tools not installed in container (--no-dev-tools)"
 fi
 
-section "Boot Persistence (Container Restart)"
+if [[ "$SKIP_VSCODE" == true ]]; then
+  skip "VS Code check" "skipped by flag (--skip-vscode)"
+elif ct_exec rpm -q code >/dev/null 2>&1; then
+  assert_succeeds "VS Code (code --version) works" \
+    ct_user_exec 'code --version >/dev/null'
+else
+  skip "VS Code check" "VS Code not installed in container (--no-vscode)"
+fi
 
-if incus restart "$TARGET_CONTAINER" >/dev/null 2>&1; then
+# ---------------------------------------------------------------------------
+# 5. Isolated Docker
+# ---------------------------------------------------------------------------
+section "Isolated Docker"
+
+if [[ "$SKIP_DOCKER" == true ]]; then
+  skip "isolated Docker checks" "skipped by flag (--skip-docker)"
+elif ct_exec rpm -q moby-engine >/dev/null 2>&1; then
+  assert_succeeds "docker.service is active inside container" \
+    ct_exec systemctl is-active docker.service
+  assert_succeeds "docker info works for user '${TARGET_USER}'" \
+    ct_user_exec 'docker info >/dev/null'
+
+  if [[ "$WITH_DOCKER_RUN" == true ]]; then
+    assert_succeeds "docker run --rm hello-world succeeds" \
+      ct_user_exec 'docker run --rm hello-world >/dev/null'
+  else
+    skip "docker run --rm hello-world" "slow network test (pass --with-docker-run or --all to enable)"
+  fi
+else
+  skip "isolated Docker checks" "Docker not installed in container (--no-docker)"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. GPU, Vulkan, VA-API & NVIDIA/CUDA (Host-Hardware Gated)
+# ---------------------------------------------------------------------------
+section "GPU, Vulkan, VA-API & NVIDIA/CUDA (Host-Hardware Gated)"
+
+if [[ "$SKIP_GPU" == true ]]; then
+  skip "GPU, Vulkan, VA-API & NVIDIA/CUDA checks" "skipped by flag (--skip-gpu)"
+else
+  if [[ -d /dev/dri ]] && compgen -G "/dev/dri/renderD*" >/dev/null; then
+    if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo --summary 2>/dev/null | grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU'; then
+      VULKAN_OUT="$(ct_user_exec 'vulkaninfo --summary' 2>/dev/null || true)"
+      if grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<< "$VULKAN_OUT"; then
+        pass "hardware Vulkan GPU visible inside container"
+      else
+        fail "hardware Vulkan GPU visible inside container" "no non-CPU Vulkan device reported by vulkaninfo"
+      fi
+    else
+      skip "Vulkan GPU passthrough check" "no hardware Vulkan GPU detected via vulkaninfo on host"
+    fi
+  else
+    skip "Vulkan GPU passthrough check" "no DRM render nodes (/dev/dri/renderD*) on host"
+  fi
+
+  ATTACHED_ALL_GPUS=true
+  VAAPI_SPEC="auto"
+  resolve_vaapi_support
+  if ct_exec command -v vainfo >/dev/null 2>&1; then
+    VAAPI_LABEL="$VAAPI_SUMMARY"
+    [[ "$VAAPI_ENABLED" != true ]] && VAAPI_LABEL="generic"
+    assert_succeeds "vainfo succeeds inside container (${VAAPI_LABEL})" \
+      ct_user_exec 'vainfo --display drm --device /dev/dri/renderD128 >/dev/null'
+  elif [[ "$VAAPI_ENABLED" == true ]]; then
+    skip "VA-API check" "libva-utils/vainfo not installed in container (--no-vaapi)"
+  else
+    skip "VA-API check" "no VA-API capable GPU detected on host"
+  fi
+
+  if host_has_nvidia_gpu; then
+    if ! command -v nvidia-container-cli >/dev/null 2>&1; then
+      skip "NVIDIA GPU & CUDA checks" "nvidia-container-cli not installed on host"
+    else
+      assert_succeeds "nvidia-smi works inside container" ct_user_exec 'nvidia-smi >/dev/null'
+      assert_succeeds "nvidia-drm_gbm.so symlink exists" ct_exec test -L /usr/lib64/gbm/nvidia-drm_gbm.so
+
+      CUDA_BIN_BUILT=false
+      if ct_exec test -x /usr/local/cuda/bin/nvcc; then
+        assert_succeeds "CUDA nvcc --version works" ct_user_exec 'nvcc --version >/dev/null'
+        if [[ -f "${SCRIPT_DIR}/helpers/cuda-vector-add.cu" ]]; then
+          incus file push "${SCRIPT_DIR}/helpers/cuda-vector-add.cu" "${TARGET_CONTAINER}/tmp/cuda-vector-add.cu" --mode=0644
+          NVCC_OUT=""
+          if NVCC_OUT="$(ct_user_exec 'nvcc -O2 -allow-unsupported-compiler --cudart static -o /tmp/cuda-vector-add /tmp/cuda-vector-add.cu' 2>&1)"; then
+            pass "compile CUDA vector-add program with nvcc"
+            CUDA_BIN_BUILT=true
+            assert_succeeds "run compiled CUDA vector-add kernel on GPU" \
+              ct_user_exec '/tmp/cuda-vector-add'
+          else
+            fail "compile CUDA vector-add program with nvcc" "command failed: ${NVCC_OUT}"
+          fi
+        else
+          fail "CUDA vector-add helper exists" "missing tests/helpers/cuda-vector-add.cu"
+        fi
+      else
+        skip "CUDA toolkit & GPU compute checks" "CUDA toolkit not installed in container (--no-cuda)"
+      fi
+
+      if [[ "$SKIP_DOCKER" == true ]]; then
+        skip "Docker NVIDIA GPU passthrough checks" "skipped by flag (--skip-docker)"
+      elif ct_exec rpm -q moby-engine >/dev/null 2>&1; then
+        assert_succeeds "nvidia-container-toolkit is installed in container" \
+          ct_exec rpm -q nvidia-container-toolkit
+        assert_succeeds "Docker daemon configured with nvidia runtime" \
+          ct_exec grep -q '"nvidia"' /etc/docker/daemon.json
+        assert_succeeds "nvidia-container-runtime sets no-cgroups = true" \
+          ct_exec grep -qE '^no-cgroups[[:space:]]*=[[:space:]]*true' /etc/nvidia-container-runtime/config.toml
+
+        if [[ "$WITH_DOCKER_RUN" == true ]]; then
+          CT_FEDORA_VER="$(ct_exec bash -c '. /etc/os-release && printf "%s" "$VERSION_ID"' 2>/dev/null || printf '%s' "$FEDORA_VERSION")"
+          CUDA_DOCKER_IMAGE="registry.fedoraproject.org/fedora:${CT_FEDORA_VER}"
+          assert_succeeds "Docker --gpus all exposes NVIDIA GPU (nvidia-smi)" \
+            ct_user_exec "docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility '${CUDA_DOCKER_IMAGE}' nvidia-smi >/dev/null"
+          if [[ "$CUDA_BIN_BUILT" == true ]]; then
+            assert_succeeds "Docker --gpus all runs compiled CUDA vector-add kernel on GPU" \
+              ct_user_exec "docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility -v /tmp/cuda-vector-add:/cuda-vector-add:ro '${CUDA_DOCKER_IMAGE}' /cuda-vector-add"
+          else
+            skip "Docker --gpus all CUDA kernel test" "CUDA vector-add binary was not built (--no-cuda or nvcc failed)"
+          fi
+        else
+          skip "Docker --gpus all GPU & CUDA runtime tests" "slow network test (pass --with-docker-run or --all to enable)"
+        fi
+      else
+        skip "Docker NVIDIA GPU passthrough checks" "Docker not installed in container (--no-docker)"
+      fi
+
+      ct_exec rm -f /tmp/cuda-vector-add /tmp/cuda-vector-add.cu >/dev/null 2>&1 || true
+    fi
+  else
+    skip "NVIDIA GPU & CUDA checks" "no NVIDIA GPU detected on host"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 7. Slow / Opt-in: Headless FreeRDP 3 Visual & Dynamic Resize Test
+# ---------------------------------------------------------------------------
+section "RDP Visual Painting & Dynamic Resize (Opt-in)"
+
+find_qml_runner() {
+  ct_exec bash -c '
+    for candidate in qml-qt6 qml6 qml /usr/lib64/qt6/bin/qml; do
+      if command -v "$candidate" >/dev/null 2>&1; then
+        command -v "$candidate"
+        exit 0
+      elif [[ -x "$candidate" ]]; then
+        printf "%s\n" "$candidate"
+        exit 0
+      fi
+    done
+    exit 1
+  ' 2>/dev/null
+}
+
+if [[ "$WITH_RDP_VISUAL" != true ]]; then
+  skip "RDP 4-quadrant visual & dynamic resize test" "slow visual test (pass --with-rdp-visual or --all to enable)"
+elif [[ "$CREATED_EPHEMERAL" != true && -z "$TARGET_PASSWORD" ]]; then
+  skip "RDP 4-quadrant visual & dynamic resize test" "pass --password <pass> when testing an existing container"
+elif ! command -v gcc >/dev/null 2>&1; then
+  skip "RDP 4-quadrant visual & dynamic resize test" "'gcc' is not installed on host"
+elif ! command -v pkg-config >/dev/null 2>&1; then
+  skip "RDP 4-quadrant visual & dynamic resize test" "'pkg-config' is not installed on host"
+elif ! pkg-config --exists freerdp3 freerdp-client3 winpr3 2>/dev/null; then
+  skip "RDP 4-quadrant visual & dynamic resize test" "FreeRDP 3 development headers (freerdp-devel) not installed on host"
+else
+  QML_RUNNER="$(find_qml_runner || true)"
+  if [[ -z "$QML_RUNNER" && "$CREATED_EPHEMERAL" == true ]]; then
+    ct_exec dnf install -y -q qt6-qtdeclarative-devel >/dev/null 2>&1 || true
+    QML_RUNNER="$(find_qml_runner || true)"
+  fi
+
+  if [[ -z "$QML_RUNNER" ]]; then
+    skip "RDP 4-quadrant visual & dynamic resize test" "QML runner (qml-qt6/qml6/qml from qt6-qtdeclarative-devel) not found inside container"
+  else
+    RDP_HELPER_BIN="${TMP_TEST_DIR}/rdp-visual-test"
+    # shellcheck disable=SC2046
+    if gcc -O2 -Wall -Wextra -o "$RDP_HELPER_BIN" "${SCRIPT_DIR}/helpers/rdp-visual-test.c" $(pkg-config --cflags --libs freerdp3 freerdp-client3 winpr3) 2>&1; then
+      pass "build headless FreeRDP 3 visual test client"
+
+      RDP_HOST=""
+      RDP_PORT_TARGET=3389
+      if [[ -n "$TEST_RDP_PROXY_PORT" ]]; then
+        RDP_HOST="127.0.0.1"
+        RDP_PORT_TARGET="$TEST_RDP_PROXY_PORT"
+      else
+        RDP_HOST="$(get_container_ip)"
+      fi
+
+      if [[ -z "$RDP_HOST" ]]; then
+        skip "RDP 4-quadrant visual & dynamic resize test" "could not determine container IPv4 address"
+      else
+        incus file push "${SCRIPT_DIR}/helpers/quadrant-test.qml" "${TARGET_CONTAINER}/tmp/quadrant-test.qml" --mode=0644
+
+        # Launch fullscreen 4-quadrant QML color switcher inside the container's Plasma Wayland session
+        ct_user_exec "
+          export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=\${XDG_RUNTIME_DIR}/bus
+          WAYLAND_DISP=\$(systemctl --user show-environment 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n 1)
+          if [[ -z \"\$WAYLAND_DISP\" ]]; then
+            for s in \"\${XDG_RUNTIME_DIR}\"/wayland-*; do
+              [[ -S \"\$s\" ]] && { WAYLAND_DISP=\$(basename \"\$s\"); break; }
+            done
+          fi
+          WAYLAND_DISPLAY=\"\${WAYLAND_DISP:-wayland-0}\" QT_QPA_PLATFORM=wayland nohup '${QML_RUNNER}' /tmp/quadrant-test.qml >/tmp/quadrant-test.log 2>&1 </dev/null &
+          echo \$! > /tmp/quadrant-test.pid
+        "
+        sleep 2
+
+        if "$RDP_HELPER_BIN" \
+            --host "$RDP_HOST" \
+            --port "$RDP_PORT_TARGET" \
+            --user "$TARGET_USER" \
+            --password "$TEST_PASSWORD" \
+            --initial-w 1280 --initial-h 720 \
+            --resize-w 1600 --resize-h 900 \
+            --timeout 35; then
+          pass "RDP 4-quadrant live painting and dynamic resize (1280x720 -> 1600x900)"
+        else
+          fail "RDP 4-quadrant live painting and dynamic resize (1280x720 -> 1600x900)" "headless FreeRDP 3 client failed"
+        fi
+
+        # Clean up QML test window inside container
+        ct_user_exec 'if [[ -f /tmp/quadrant-test.pid ]]; then kill "$(cat /tmp/quadrant-test.pid)" 2>/dev/null || true; rm -f /tmp/quadrant-test.pid; fi' >/dev/null 2>&1 || true
+        ct_exec rm -f /tmp/quadrant-test.qml /tmp/quadrant-test.log >/dev/null 2>&1 || true
+      fi
+    else
+      fail "build headless FreeRDP 3 visual test client" "gcc compilation failed"
+    fi
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 8. Slow / Opt-in: Boot Persistence (Container Restart)
+# ---------------------------------------------------------------------------
+section "Boot Persistence (Container Restart, Opt-in)"
+
+if [[ "$WITH_REBOOT" != true ]]; then
+  skip "boot persistence across incus restart" "slow reboot test (pass --with-reboot or --all to enable)"
+elif incus restart "$TARGET_CONTAINER" >/dev/null 2>&1; then
   SSH_UP=false
   RDP_UP=false
   for _ in $(seq 1 30); do
@@ -224,85 +567,6 @@ if incus restart "$TARGET_CONTAINER" >/dev/null 2>&1; then
   assert_eq "krdpserver listens on :3389 after reboot" "true" "$RDP_UP"
 else
   fail "restart container for boot persistence check" "incus restart failed"
-fi
-
-section "Dev Tools, ssh-agent & VS Code"
-
-if ct_exec rpm -q git fastfetch rust cargo >/dev/null 2>&1; then
-  assert_succeeds "git, fastfetch, rustc, cargo, gcc, cmake, ninja, meson installed" \
-    ct_user_exec 'command -v git fastfetch rustc cargo clippy-driver rustfmt gcc g++ clang make cmake ninja meson >/dev/null'
-  assert_succeeds "ssh-agent.socket is active" \
-    ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
-  assert_succeeds "SSH_AUTH_SOCK is exported in login shell" \
-    ct_user_exec '[[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]'
-else
-  skip "dev tools & ssh-agent checks" "dev tools not installed in container (--no-dev-tools)"
-fi
-
-if ct_exec rpm -q code >/dev/null 2>&1; then
-  assert_succeeds "VS Code (code --version) works" \
-    ct_user_exec 'code --version >/dev/null'
-else
-  skip "VS Code check" "VS Code not installed in container (--no-vscode)"
-fi
-
-section "Isolated Docker"
-
-if ct_exec rpm -q moby-engine >/dev/null 2>&1; then
-  assert_succeeds "docker.service is active inside container" \
-    ct_exec systemctl is-active docker.service
-  assert_succeeds "docker info works for user '${TARGET_USER}'" \
-    ct_user_exec 'docker info >/dev/null'
-else
-  skip "isolated Docker checks" "Docker not installed in container (--no-docker)"
-fi
-
-section "GPU, Vulkan, VA-API & NVIDIA/CUDA (Host-Hardware Gated)"
-
-if [[ -d /dev/dri ]] && compgen -G "/dev/dri/renderD*" >/dev/null; then
-  if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo --summary 2>/dev/null | grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU'; then
-    VULKAN_OUT="$(ct_user_exec 'vulkaninfo --summary' 2>/dev/null || true)"
-    if grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<< "$VULKAN_OUT"; then
-      pass "hardware Vulkan GPU visible inside container"
-    else
-      fail "hardware Vulkan GPU visible inside container" "no non-CPU Vulkan device reported by vulkaninfo"
-    fi
-  else
-    skip "Vulkan GPU passthrough check" "no hardware Vulkan GPU detected via vulkaninfo on host"
-  fi
-else
-  skip "Vulkan GPU passthrough check" "no DRM render nodes (/dev/dri/renderD*) on host"
-fi
-
-# Check VA-API capability on host
-ATTACHED_ALL_GPUS=true
-VAAPI_SPEC="auto"
-resolve_vaapi_support
-if [[ "$VAAPI_ENABLED" == true ]]; then
-  if ct_exec command -v vainfo >/dev/null 2>&1; then
-    assert_succeeds "vainfo succeeds inside container (${VAAPI_SUMMARY})" \
-      ct_user_exec 'vainfo --display drm --device /dev/dri/renderD128 >/dev/null'
-  else
-    skip "VA-API check" "libva-utils/vainfo not installed in container (--no-vaapi)"
-  fi
-else
-  skip "VA-API check" "no VA-API capable GPU detected on host"
-fi
-
-if host_has_nvidia_gpu; then
-  if ! command -v nvidia-container-cli >/dev/null 2>&1; then
-    skip "NVIDIA GPU & CUDA checks" "nvidia-container-cli not installed on host"
-  else
-    assert_succeeds "nvidia-smi works inside container" ct_user_exec 'nvidia-smi >/dev/null'
-    assert_succeeds "nvidia-drm_gbm.so symlink exists" ct_exec test -L /usr/lib64/gbm/nvidia-drm_gbm.so
-    if ct_exec test -x /usr/local/cuda/bin/nvcc; then
-      assert_succeeds "CUDA nvcc --version works" ct_user_exec 'nvcc --version >/dev/null'
-    else
-      skip "CUDA nvcc check" "CUDA toolkit not installed in container (--no-cuda)"
-    fi
-  fi
-else
-  skip "NVIDIA GPU & CUDA checks" "no NVIDIA GPU detected on host"
 fi
 
 print_summary "Integration Tests"

@@ -98,7 +98,7 @@ incus delete -f fedora-kde-rdp
 - **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
 - **Hardware Vulkan, VA-API & GPU passthrough** (`--gpu`, `--vaapi`) supporting Virtio-GPU Venus, AMD (`mesa-va-drivers-freeworld`), Intel (`intel-media-driver`), and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`, plus `libva-nvidia-driver`) for KRdp hardware encoding where supported
 - **CUDA toolkit & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
-- **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
+- **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
 - **Visual Studio Code** (`--no-vscode` to opt out): installed from Microsoft's official Fedora RPM repository
 - **Removable `lxc/incus#4543` workaround switch** (`--workaround-incus-4543`) that survives container restarts and host reboots
 
@@ -127,7 +127,7 @@ incus delete -f fedora-kde-rdp
 | `--no-vaapi` | — | — | Alias for `--vaapi none` |
 | `--no-docker` | `INSTALL_DOCKER=false` | `true` | Skip installing isolated Docker inside the container |
 | `--no-cuda` | `INSTALL_CUDA=false` | `true` | Skip installing NVIDIA CUDA toolkit inside the container |
-| `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, Rust, and standard C/C++ build tools) |
+| `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
 | `--no-vscode` | `INSTALL_VSCODE=false` | `true` | Skip installing Visual Studio Code inside the container |
 | `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |

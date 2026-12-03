@@ -13,14 +13,32 @@ Usage: $(basename "$0") [options] [-- <extra setup-fedora-kde-rdp.sh args>]
 
 Run the test suite for setup-fedora-kde-rdp.sh.
 Tests whose host prerequisites are missing (Incus daemon, NVIDIA GPU, host
-Vulkan, VA-API, etc.) are automatically skipped with a clear reason.
+Vulkan, VA-API, FreeRDP 3 dev headers, etc.) are automatically skipped with
+an explicit reason.
 
-Options:
+Suite selection:
   --unit-only          Run only fast unit & static regression tests (no Incus)
   --integration-only   Run only Incus container integration tests
   --container <name>   Run integration tests against an existing container
   --user <username>    Username inside existing container (default: kdeuser)
+  --password <pass>    User password for --with-rdp-visual on an existing container
   --keep-container     Keep the ephemeral integration test container after run
+
+Slow / heavy tests (opt-in; skipped by default):
+  --with-reboot        Enable container restart boot-persistence test
+  --with-rdp-visual    Enable headless FreeRDP 3 4-quadrant visual & resize test
+  --with-docker-run    Enable 'docker run --rm hello-world' network pull test
+  --all                Enable all slow/opt-in integration tests
+
+Integration group opt-outs (speed up targeted runs):
+  --skip-krdp          Skip Plasma Wayland & KRdp service checks
+  --skip-ssh           Skip hardened sshd & live SSH client checks
+  --skip-proxies       Skip Incus host proxy device checks
+  --skip-dev-tools     Skip dev tools, uv, conda/mamba & ssh-agent checks
+  --skip-vscode        Skip VS Code checks
+  --skip-docker        Skip isolated Docker checks
+  --skip-gpu           Skip Vulkan, VA-API & NVIDIA/CUDA checks
+
   -h, --help           Show this help message
 EOF
 }
@@ -35,11 +53,12 @@ while [[ $# -gt 0 ]]; do
       RUN_UNIT=false
       shift
       ;;
-    --container|--user)
+    --container|--user|--password)
       INTEGRATION_ARGS+=("$1" "$2")
       shift 2
       ;;
-    --keep-container)
+    --keep-container|--with-reboot|--with-rdp-visual|--with-docker-run|--all|\
+    --skip-krdp|--skip-ssh|--skip-proxies|--skip-dev-tools|--skip-vscode|--skip-docker|--skip-gpu)
       INTEGRATION_ARGS+=("$1")
       shift
       ;;

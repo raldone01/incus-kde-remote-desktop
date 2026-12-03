@@ -68,7 +68,7 @@ Options:
       --no-docker                 Skip installing isolated Docker inside the container
       --no-cuda                   Skip installing NVIDIA CUDA toolkit inside the container
       --no-dev-tools              Skip installing dev & build tools (ssh-agent, git, fastfetch,
-                                  Rust toolchain, and standard C/C++ build tools)
+                                  Rust, uv, conda/mamba, and standard C/C++ build tools)
       --no-vscode                 Skip installing Visual Studio Code inside the container
       --workaround-incus-4543     Work around lxc/incus#4543 by attaching unix-char devices for
                                   NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
@@ -950,11 +950,14 @@ install_vaapi_drivers "$CONTAINER_NAME"
 install_vscode "$CONTAINER_NAME"
 
 if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
-  log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, Rust, and standard build tools)..."
+  log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, Rust, uv, conda/mamba, and standard build tools)..."
   incus exec "$CONTAINER_NAME" -- dnf install -y \
     openssh-clients \
     git \
     fastfetch \
+    uv \
+    conda \
+    mamba \
     rust \
     cargo \
     clippy \
@@ -1041,20 +1044,28 @@ cat <<'EOF' > /etc/ld.so.conf.d/cuda.conf
 /usr/local/cuda/lib64
 EOF
 ldconfig
+REMOTE_EOF
+fi
 
 # Install NVIDIA Container Toolkit inside the container so nested Docker can use --gpus all
-if [[ "$INSTALL_DOCKER" == true ]]; then
-  curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-    -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-  dnf install -y nvidia-container-toolkit
-  nvidia-ctk runtime configure --runtime=docker
-  # Unprivileged nested containers cannot modify device cgroups inside Docker
-  if [[ -f /etc/nvidia-container-runtime/config.toml ]]; then
-    sed -i 's/^[#[:space:]]*no-cgroups[[:space:]]*=.*/no-cgroups = true/' /etc/nvidia-container-runtime/config.toml
-    grep -q '^no-cgroups = true' /etc/nvidia-container-runtime/config.toml || \
-      sed -i '/^\[nvidia-container-cli\]/a no-cgroups = true' /etc/nvidia-container-runtime/config.toml
-  fi
+# whenever Docker is enabled alongside NVIDIA GPU passthrough or CUDA.
+if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then
+  log "Installing NVIDIA Container Toolkit for nested Docker GPU passthrough..."
+  incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+
+curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
+  -o /etc/yum.repos.d/nvidia-container-toolkit.repo
+dnf install -y nvidia-container-toolkit
+nvidia-ctk runtime configure --runtime=docker
+
+# Unprivileged nested containers cannot modify device cgroups inside Docker
+if [[ -f /etc/nvidia-container-runtime/config.toml ]]; then
+  sed -i 's/^[#[:space:]]*no-cgroups[[:space:]]*=.*/no-cgroups = true/' /etc/nvidia-container-runtime/config.toml
+  grep -q '^no-cgroups = true' /etc/nvidia-container-runtime/config.toml || \
+    sed -i '/^\[nvidia-container-cli\]/a no-cgroups = true' /etc/nvidia-container-runtime/config.toml
 fi
+ldconfig
 REMOTE_EOF
 fi
 
@@ -1384,7 +1395,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
-  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, Rust, C/C++ build tools)
+  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, Rust, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
 

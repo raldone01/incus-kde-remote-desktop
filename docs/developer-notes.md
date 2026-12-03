@@ -42,16 +42,18 @@ Internal architecture, verification commands, service management, and maintenanc
 - **Isolated Docker:**
   - Configured before first boot with `security.nesting=true`, `security.syscalls.intercept.mknod=true`, and `security.syscalls.intercept.setxattr=true`.
   - Installs Fedora's `moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`, `containerd`, `fuse-overlayfs`, and `iptables-nft`, running an independent `dockerd` inside the container.
-  - When CUDA is enabled, installs `nvidia-container-toolkit`, runs `nvidia-ctk runtime configure --runtime=docker`, and sets `no-cgroups = true` in `/etc/nvidia-container-runtime/config.toml` for unprivileged nesting.
+  - When NVIDIA GPU passthrough (`NVIDIA_ENABLED=true`) or CUDA (`INSTALL_CUDA=true`) is enabled alongside Docker, installs `nvidia-container-toolkit`, runs `nvidia-ctk runtime configure --runtime=docker`, and sets `no-cgroups = true` in `/etc/nvidia-container-runtime/config.toml` for unprivileged nesting.
 - **Dev & Build Tools (`INSTALL_DEV_TOOLS=true`, opt-out via `--no-dev-tools`):**
-  - Installs `openssh-clients`, `git`, `fastfetch`, Fedora's Rust toolchain (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `gcc-c++`, `clang`, `lld`, `make`, `cmake`, `ninja-build`, `meson`, `autoconf`, `automake`, `libtool`, `pkgconf-pkg-config`, `binutils`, `glibc-devel`, `bison`, `flex`, `gdb`, `strace`, `patch`, `diffutils`, `file`, `gettext`, `openssl-devel`).
+  - Installs `openssh-clients`, `git`, `fastfetch`, `uv`, `conda`, `mamba` (`mamba`/`micromamba`), Fedora's Rust toolchain (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `gcc-c++`, `clang`, `lld`, `make`, `cmake`, `ninja-build`, `meson`, `autoconf`, `automake`, `libtool`, `pkgconf-pkg-config`, `binutils`, `glibc-devel`, `bison`, `flex`, `gdb`, `strace`, `patch`, `diffutils`, `file`, `gettext`, `openssl-devel`).
   - Enables and starts the user `ssh-agent.socket` unit (`%t/ssh-agent.socket`), exporting `SSH_AUTH_SOCK` via `~/.config/environment.d/ssh-agent.conf` (for Plasma/graphical apps) and `/etc/profile.d/ssh-agent.sh` (for non-graphical login shells).
   - Adds `~/.cargo/bin` to `PATH` via `~/.config/environment.d/cargo.conf` and `/etc/profile.d/cargo.sh`.
 - **Visual Studio Code (`INSTALL_VSCODE=true`, opt-out via `--no-vscode`):**
   - Imports Microsoft's RPM signing key, configures `/etc/yum.repos.d/vscode.repo`, and installs the `code` package.
 - **Test Suite (`tests/`):**
   - `setup-fedora-kde-rdp.sh` is sourceable (`main "$@"` is guarded by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`), so unit tests directly `source` it to exercise `parse_args`, `validate_inputs`, `normalize_pci_addr`, `resolve_authorized_keys`, `resolve_gpu_specs`, and `resolve_vaapi_support`.
-  - Run `./tests/run-tests.sh` (or `./tests/run-tests.sh --unit-only`, `./tests/run-tests.sh --integration-only --container <name>`). Any test whose host prerequisite is unavailable (Incus daemon, NVIDIA GPU, host Vulkan, VA-API, etc.) is automatically skipped with an explicit reason.
+  - Run `./tests/run-tests.sh` (or `--unit-only`, `--integration-only --container <name>`).
+  - Slow/heavy integration tests are opt-in: `--with-rdp-visual` (launches `tests/helpers/quadrant-test.qml` fullscreen in Plasma and verifies live 4-quadrant color switching + `RDPEDISP` dynamic resize `1280x720 -> 1600x900` via headless `libfreerdp3` client `tests/helpers/rdp-visual-test.c`; requires `freerdp-devel` on host), `--with-reboot` (boot persistence across `incus restart`), `--with-docker-run` (`docker run --rm hello-world`), or `--all`.
+  - Integration groups can be opted out for faster targeted runs via `--skip-krdp`, `--skip-ssh`, `--skip-proxies`, `--skip-dev-tools`, `--skip-vscode`, `--skip-docker`, and `--skip-gpu`. Any test whose host prerequisite is unavailable is automatically skipped with an explicit reason.
 
 ## Verification Inside the Container
 
@@ -79,7 +81,7 @@ incus exec <container> -- su - <username> -c 'nvidia-smi'
 incus exec <container> -- su - <username> -c 'docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu24.04 nvidia-smi'
 
 # Check hardened sshd config, boot status, and listening services (ports 22 and 3389)
-incus exec <container> -- sshd -T | grep -E '^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|authenticationmethods) '
+incus exec <container> -- sshd -T | grep -iE '^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|authenticationmethods) '
 incus exec <container> -- systemctl is-enabled sshd.service
 incus exec <container> -- ss -tlnp | grep -E ':(22|3389)\b'
 

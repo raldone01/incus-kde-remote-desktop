@@ -161,5 +161,42 @@ assert_contains "sshd disables password auth" "$SCRIPT_TEXT" "PasswordAuthentica
 assert_contains "sshd requires publickey auth" "$SCRIPT_TEXT" "AuthenticationMethods publickey"
 assert_contains "openssh-server installed in core packages" "$SCRIPT_TEXT" "openssh-server"
 assert_contains "install_vscode function present" "$SCRIPT_TEXT" "install_vscode()"
+assert_contains "uv package included in dev tools" "$SCRIPT_TEXT" "    uv \\"
+assert_contains "conda package included in dev tools" "$SCRIPT_TEXT" "    conda \\"
+assert_contains "mamba package included in dev tools" "$SCRIPT_TEXT" "    mamba \\"
+assert_contains "nvidia-container-toolkit installed for Docker when NVIDIA or CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then'
+assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ctk runtime configure --runtime=docker"
+assert_contains "nvidia-container-runtime sets no-cgroups = true" "$SCRIPT_TEXT" "no-cgroups = true"
+
+section "Test Helpers"
+
+if [[ -f "${SCRIPT_DIR}/helpers/cuda-vector-add.cu" ]]; then
+  pass "cuda-vector-add.cu helper file exists"
+else
+  fail "cuda-vector-add.cu helper file exists" "missing tests/helpers/cuda-vector-add.cu"
+fi
+
+if [[ -f "${SCRIPT_DIR}/helpers/quadrant-test.qml" && -f "${SCRIPT_DIR}/helpers/rdp-visual-test.c" ]]; then
+  pass "quadrant-test.qml and rdp-visual-test.c helper files exist"
+else
+  fail "quadrant-test.qml and rdp-visual-test.c helper files exist" "missing helper file(s) under tests/helpers/"
+fi
+
+if ! command -v gcc >/dev/null 2>&1; then
+  skip "compile rdp-visual-test.c" "'gcc' is not installed on host"
+elif ! command -v pkg-config >/dev/null 2>&1; then
+  skip "compile rdp-visual-test.c" "'pkg-config' is not installed on host"
+elif ! pkg-config --exists freerdp3 freerdp-client3 winpr3 2>/dev/null; then
+  skip "compile rdp-visual-test.c" "FreeRDP 3 development headers (freerdp-devel) not installed on host"
+else
+  TMP_BIN="$(mktemp)"
+  # shellcheck disable=SC2046
+  if gcc -O2 -Wall -Wextra -o "$TMP_BIN" "${SCRIPT_DIR}/helpers/rdp-visual-test.c" $(pkg-config --cflags --libs freerdp3 freerdp-client3 winpr3) 2>&1; then
+    pass "compile rdp-visual-test.c against host FreeRDP 3 headers"
+  else
+    fail "compile rdp-visual-test.c against host FreeRDP 3 headers"
+  fi
+  rm -f "$TMP_BIN"
+fi
 
 print_summary "Unit Tests"
