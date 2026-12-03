@@ -41,9 +41,6 @@ Enables all opt-in tests:
 # and KRdp Vulkan Video encoding (auto-enables --workaround-kpipewire-vulkan if host advertises VK_KHR_video_encode_h264)
 ./tests/run-tests.sh --all
 
-# If your host Incus version needs the cgroup2 NVIDIA device workaround:
-./tests/run-tests.sh --all -- --workaround-incus-4543
-
 # Fast targeted GPU + CUDA + Docker run (skipping RDP visual & reboot):
 ./tests/run-tests.sh --integration-only --with-docker-run --skip-dev-tools --skip-vscode
 ```
@@ -90,7 +87,7 @@ Anything after `--` is forwarded directly to `setup-fedora-kde-rdp.sh` when prov
 ```bash
 ./tests/run-tests.sh -- --no-vscode --no-dev-tools
 ./tests/run-tests.sh -- --cpu 4 --memory 8GiB --storage 50GiB --egress-only
-./tests/run-tests.sh --all -- --workaround-incus-4543 --workaround-kpipewire-vulkan
+./tests/run-tests.sh --all -- --workaround-kpipewire-vulkan
 ```
 
 ## Host Prerequisites for Optional Tests

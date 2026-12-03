@@ -29,6 +29,7 @@ assert_contains "--help documents --proxy-ssh-host-port" "$HELP_OUT" "--proxy-ss
 assert_contains "--help documents --no-dev-tools" "$HELP_OUT" "--no-dev-tools"
 assert_contains "--help documents --no-vscode" "$HELP_OUT" "--no-vscode"
 assert_contains "--help documents --antigravity" "$HELP_OUT" "--antigravity"
+assert_contains "--help documents --no-workaround-incus-4543" "$HELP_OUT" "--no-workaround-incus-4543"
 assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
 assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
@@ -52,12 +53,39 @@ assert_fails "normalize_pci_addr rejects garbage" \
 section "CLI Argument Parsing & Defaults"
 
 assert_eq "default flags match expectations" \
-  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|true|true|true|false|all|auto|false|false" \
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|true|true|true|false|all|auto|auto|false" \
   "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
 assert_eq "opt-out and opt-in flags toggle optional components" \
-  "false|false|false|false|true|none|none|true|true" \
-  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --no-gpu --no-vaapi --workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+  "false|false|false|false|true|none|none|false|true" \
+  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --no-gpu --no-vaapi --no-workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+
+assert_eq "--workaround-incus-4543 force-enables workaround" \
+  "true" \
+  "$(run_sourced 'parse_args --workaround-incus-4543; printf "%s" "$WORKAROUND_INCUS_4543"')"
+
+assert_succeeds "incus_version_affected_by_4543 matches 7.7.1" \
+  run_sourced 'incus_version_affected_by_4543 7.7.1'
+assert_succeeds "incus_version_affected_by_4543 matches 7.7.2" \
+  run_sourced 'incus_version_affected_by_4543 7.7.2'
+assert_succeeds "incus_version_affected_by_4543 matches 7.7.10" \
+  run_sourced 'incus_version_affected_by_4543 7.7.10'
+assert_succeeds "incus_version_affected_by_4543 matches 7.7.1-rc1" \
+  run_sourced 'incus_version_affected_by_4543 7.7.1-rc1'
+assert_fails "incus_version_affected_by_4543 rejects 7.7.0" \
+  run_sourced 'incus_version_affected_by_4543 7.7.0'
+assert_fails "incus_version_affected_by_4543 rejects 7.7" \
+  run_sourced 'incus_version_affected_by_4543 7.7'
+assert_fails "incus_version_affected_by_4543 rejects 7.8" \
+  run_sourced 'incus_version_affected_by_4543 7.8'
+assert_fails "incus_version_affected_by_4543 rejects 7.8.0" \
+  run_sourced 'incus_version_affected_by_4543 7.8.0'
+assert_fails "incus_version_affected_by_4543 rejects 7.6.9" \
+  run_sourced 'incus_version_affected_by_4543 7.6.9'
+assert_fails "incus_version_affected_by_4543 rejects 6.22.0" \
+  run_sourced 'incus_version_affected_by_4543 6.22.0'
+assert_fails "incus_version_affected_by_4543 rejects garbage" \
+  run_sourced 'incus_version_affected_by_4543 not-a-version'
 
 assert_eq "custom name, user, proxy ports, and repeatable flags" \
   "devbox|alice|3389|2222|127.0.0.1|2|id:0 id:1" \

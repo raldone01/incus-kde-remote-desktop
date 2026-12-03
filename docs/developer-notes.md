@@ -122,11 +122,11 @@ incus exec <container> -- su - <username> -c \
 
 ## Removing the `lxc/incus#4543` Workaround Later
 
-All code for `--workaround-incus-4543` ([lxc/incus#4543](https://github.com/lxc/incus/issues/4543)) in `setup-fedora-kde-rdp.sh` is fenced between `# >>> BEGIN WORKAROUND: lxc/incus#4543` and `# <<< END WORKAROUND: lxc/incus#4543` markers (default variable, CLI flag case, `apply_incus_issue_4543_workaround()`, and call site).
+All code for the [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `> 7.7.0` and `< 7.8`, opt-out via `--no-workaround-incus-4543`) in `setup-fedora-kde-rdp.sh` is fenced between `# >>> BEGIN WORKAROUND: lxc/incus#4543` and `# <<< END WORKAROUND: lxc/incus#4543` markers (default variables, CLI flag cases, version check + `apply_incus_issue_4543_workaround()`, and call site).
 
-Once your host Incus includes the upstream fix:
+Once no supported host runs an affected Incus version:
 
-1. Delete those four marked sections (and the `--workaround-incus-4543` help line) from `setup-fedora-kde-rdp.sh`.
+1. Delete those four marked sections (and the `--no-workaround-incus-4543` / `--workaround-incus-4543` help lines) from `setup-fedora-kde-rdp.sh`.
 2. Optionally remove the workaround `unix-char` devices from existing containers:
    ```bash
    for d in nvidiactl nvidia-uvm nvidia-uvm-tools nvidia-modeset nvidia-cap1 nvidia-cap2; do

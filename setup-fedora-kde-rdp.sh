@@ -38,7 +38,8 @@ GPU_SPECS=()
 AUTHORIZED_KEY_INPUTS=()
 RESOLVED_AUTHORIZED_KEYS=()
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
-WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
+WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-auto}"
+WORKAROUND_INCUS_4543_APPLIED=false
 # <<< END WORKAROUND: lxc/incus#4543
 # >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)
 WORKAROUND_KPIPEWIRE_VULKAN="${WORKAROUND_KPIPEWIRE_VULKAN:-false}"
@@ -95,9 +96,10 @@ Options:
       --no-vscode                 Skip installing Visual Studio Code inside the container
       --antigravity               Install Google Antigravity App (/opt/antigravity + desktop
                                   launcher) and Antigravity CLI (agy) inside the container
-      --workaround-incus-4543     Work around lxc/incus#4543 by attaching unix-char devices for
-                                  NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
-                                  dynamically emits cgroup2 devices.allow across host reboots
+      --no-workaround-incus-4543  Disable automatic lxc/incus#4543 workaround (enabled by default
+                                  for NVIDIA containers on Incus > 7.7.0 and < 7.8)
+      --workaround-incus-4543     Force-enable the lxc/incus#4543 workaround regardless of Incus
+                                  version
       --workaround-kpipewire-vulkan
                                   Build and install kpipewire from the vulkan-video-encoding branch
                                   (raldone01/kpipewire) into /usr/local/lib64 to override stock
@@ -122,7 +124,7 @@ Environment variables:
 Examples:
   ${prog} -n work-kde -u alice -k ~/.ssh/id_ed25519.pub --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222
   ${prog} -n design-4k -u bob -r 4k -s 1.5 -k ~/.ssh/id_ed25519.pub -k ~/.ssh/work.pub
-  ${prog} -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
+  ${prog} -n ml-box -u dev -r 4k --gpu nvidia:0
   ${prog} -n dual-gpu -u dev --gpu pci:0000:00:04.0 --gpu nvidia:0
 EOF
 }
@@ -577,15 +579,60 @@ attach_nvidia_graphics_manifests() {
 }
 
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
-# Remove this function (along with WORKAROUND_INCUS_4543 option/flag/call site)
-# once your host Incus includes the upstream fix for cgroup2 devices.allow rules
-# on hook-mounted NVIDIA non-card device nodes (nvidiactl, nvidia-uvm, etc.).
+# Remove these functions (along with WORKAROUND_INCUS_4543 option/flag/call site)
+# once no supported host runs an affected Incus version (> 7.7.0 and < 7.8).
+get_host_incus_version() {
+  command -v incus >/dev/null 2>&1 || return 1
+  local out ver=""
+  out="$(incus version 2>/dev/null || true)"
+  ver="$(awk -F': *' '/^Server version:/ {print $2; exit}' <<< "$out")"
+  if [[ -z "$ver" ]]; then
+    ver="$(awk -F': *' '/^Client version:/ {print $2; exit}' <<< "$out")"
+  fi
+  [[ -n "$ver" ]] || return 1
+  printf '%s\n' "$ver"
+}
+
+incus_version_affected_by_4543() {
+  local raw="${1:-}"
+  if [[ -z "$raw" ]]; then
+    raw="$(get_host_incus_version)" || return 1
+  fi
+  local major minor patch
+  if [[ "$raw" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
+    major="${BASH_REMATCH[1]}"
+    minor="${BASH_REMATCH[2]}"
+    patch="${BASH_REMATCH[4]:-0}"
+  else
+    return 1
+  fi
+  # Affected range: > 7.7.0 and < 7.8 (i.e. 7.7.x where x > 0)
+  (( 10#$major == 7 && 10#$minor == 7 && 10#$patch > 0 ))
+}
+
 apply_incus_issue_4543_workaround() {
   local ct="$1"
 
-  if [[ "$NVIDIA_ENABLED" != true ]]; then
-    log "Workaround lxc/incus#4543 skipped: nvidia.runtime is not enabled for this container."
+  if [[ "$WORKAROUND_INCUS_4543" == false ]]; then
     return 0
+  fi
+
+  if [[ "$NVIDIA_ENABLED" != true ]]; then
+    if [[ "$WORKAROUND_INCUS_4543" == true ]]; then
+      log "Workaround lxc/incus#4543 skipped: nvidia.runtime is not enabled for this container."
+    fi
+    return 0
+  fi
+
+  local incus_ver=""
+  if [[ "$WORKAROUND_INCUS_4543" == auto ]]; then
+    incus_ver="$(get_host_incus_version 2>/dev/null || true)"
+    if [[ -z "$incus_ver" ]] || ! incus_version_affected_by_4543 "$incus_ver"; then
+      return 0
+    fi
+    log "Detected Incus ${incus_ver} (> 7.7.0 and < 7.8) with NVIDIA runtime; automatically applying workaround for https://github.com/lxc/incus/issues/4543 (pass --no-workaround-incus-4543 to opt out)."
+  else
+    log "Applying workaround for https://github.com/lxc/incus/issues/4543 (attaching dynamic unix-char devices for NVIDIA non-card nodes)..."
   fi
 
   # Attach non-card NVIDIA char devices via Incus unix-char (with non-colliding
@@ -618,7 +665,6 @@ apply_incus_issue_4543_workaround() {
     warn "Workaround lxc/incus#4543: /dev/nvidia-uvm does not exist on the host yet. Load nvidia_uvm (e.g. 'sudo nvidia-modprobe -u -c=0') before starting CUDA workloads; consider running nvidia-modprobe on host boot before incus-startup.service."
   fi
 
-  log "Applying workaround for lxc/incus#4543 (attaching dynamic unix-char devices for NVIDIA non-card nodes)..."
   local key src dev_name
   while IFS= read -r key; do
     [[ -n "$key" ]] || continue
@@ -630,6 +676,7 @@ apply_incus_issue_4543_workaround() {
       mode=0666 \
       required=false
   done < <(printf '%s\n' "${!nv_nodes[@]}" | sort)
+  WORKAROUND_INCUS_4543_APPLIED=true
 }
 # <<< END WORKAROUND: lxc/incus#4543
 
@@ -1038,6 +1085,10 @@ parse_args() {
         shift
         ;;
       # >>> BEGIN WORKAROUND: lxc/incus#4543
+      --no-workaround-incus-4543)
+        WORKAROUND_INCUS_4543=false
+        shift
+        ;;
       --workaround-incus-4543)
         WORKAROUND_INCUS_4543=true
         shift
@@ -1290,7 +1341,7 @@ if [[ ${#VAAPI_EXTRA_NODES[@]} -gt 0 ]]; then
 fi
 
 # >>> BEGIN WORKAROUND: lxc/incus#4543
-if [[ "$WORKAROUND_INCUS_4543" == true ]]; then
+if [[ "$WORKAROUND_INCUS_4543" != false ]]; then
   apply_incus_issue_4543_workaround "$CONTAINER_NAME"
 fi
 # <<< END WORKAROUND: lxc/incus#4543
@@ -1868,7 +1919,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
   Antigravity    : ${INSTALL_ANTIGRAVITY}
-  Incus #4543 WA : ${WORKAROUND_INCUS_4543}
+  Incus #4543 WA : ${WORKAROUND_INCUS_4543_APPLIED} (mode: ${WORKAROUND_INCUS_4543})
   KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
   RPM cache      : $( [[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled' )
 

@@ -186,9 +186,7 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   if [[ "$SKIP_LIMITS" != true ]]; then
     PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
   fi
-  if host_has_nvidia_gpu; then
-    PROVISION_CMD+=(--workaround-incus-4543)
-  else
+  if ! host_has_nvidia_gpu; then
     PROVISION_CMD+=(--no-cuda)
   fi
   # >>> BEGIN WORKAROUND: kpipewire-vulkan

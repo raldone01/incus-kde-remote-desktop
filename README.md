@@ -37,8 +37,8 @@ newgrp incus-admin
   -k "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... alice@laptop" \
   --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222
 
-# Specific NVIDIA GPU (index, PCI address, or UUID) with the Incus #4543 workaround
-./setup-fedora-kde-rdp.sh -n ml-box -u dev -r 4k -k ~/.ssh/id_ed25519.pub --gpu nvidia:0 --workaround-incus-4543
+# Specific NVIDIA GPU (index, PCI address, or UUID)
+./setup-fedora-kde-rdp.sh -n ml-box -u dev -r 4k -k ~/.ssh/id_ed25519.pub --gpu nvidia:0
 
 # Bind optional host proxies to localhost only (ideal when connecting exclusively via SSH tunnel)
 ./setup-fedora-kde-rdp.sh -n work-kde -u alice -r hd -k ~/.ssh/id_ed25519.pub \
@@ -101,7 +101,7 @@ incus delete -f fedora-kde-rdp
 - **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
 - **Visual Studio Code** (`--no-vscode` to opt out): installed from Microsoft's official Fedora RPM repository
 - **Google Antigravity** (`--antigravity` opt-in): installs the official Linux Antigravity App (`/opt/antigravity`, `/usr/local/bin/antigravity`, and desktop launcher) plus the Antigravity CLI (`agy`) for the container user
-- **Removable `lxc/incus#4543` workaround switch** (`--workaround-incus-4543`) that survives container restarts and host reboots
+- **Automatic `lxc/incus#4543` workaround** (`--no-workaround-incus-4543` to opt out): automatically applied on NVIDIA containers when host Incus version is `> 7.7.0` and `< 7.8`, surviving container restarts and host reboots
 
 ## Prerequisites
 
@@ -135,7 +135,7 @@ incus delete -f fedora-kde-rdp
 | `--no-dev-tools` | `INSTALL_DEV_TOOLS=false` | `true` | Skip installing dev & build tools (`ssh-agent`, `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
 | `--no-vscode` | `INSTALL_VSCODE=false` | `true` | Skip installing Visual Studio Code inside the container |
 | `--antigravity` | `INSTALL_ANTIGRAVITY=true` | `false` | Opt-in install of Google Antigravity App (`/opt/antigravity` + desktop launcher) and Antigravity CLI (`agy`) |
-| `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
+| `--no-workaround-incus-4543` | `WORKAROUND_INCUS_4543=false` | `auto` | Opt out of the automatic [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `> 7.7.0` and `< 7.8`; pass `--workaround-incus-4543` to force) |
 | `--workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true` | `false` | Build and install `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
 | `--rpm-cache` | `RPM_CACHE=true` | `false` | Opt-in local host cache for Fedora RPMs & DNF5 metadata (`<repo>/.rpm-cache/fedora-<ver>`, gitignored); attached during provisioning and detached afterward |
