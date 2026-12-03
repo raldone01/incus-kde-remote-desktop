@@ -87,7 +87,7 @@ incus delete -f fedora-kde-rdp
 - **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
 - **Hardware Vulkan & GPU passthrough** (`--gpu`) supporting Virtio-GPU Venus, AMD, Intel, and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`)
 - **CUDA toolkit & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
-- **Removable `lxc/incus#4543` workaround switch** (`--workaround-incus-4543`) that survives container restarts and host reboots
+- **Removable workarounds** for [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (`--workaround-incus-4543`) and KRdp fractional scaling pointer offset (builds a locally patched `krdpserver` in `/usr/local` by default; disable with `--no-workaround-krdp-fractional-scaling`)
 
 ## Prerequisites
 
@@ -106,11 +106,12 @@ incus delete -f fedora-kde-rdp
 | `-s, --scale` | `SCALE` | `1` | Wayland display scale factor |
 | `-p, --port` | `RDP_PORT` | `3389` | Host TCP port exposed by the Incus proxy device |
 | `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for the Incus proxy device |
-| `--gpu <spec>` | `GPU_SPEC` | `auto` | Repeatable/comma-separated GPU passthrough: `auto`, `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |
+| `--gpu <spec>` | `GPU_SPEC` | `all` | Repeatable/comma-separated GPU passthrough: `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |
 | `--no-gpu` | — | — | Alias for `--gpu none` |
 | `--no-docker` | `INSTALL_DOCKER=false` | `true` | Skip installing isolated Docker inside the container |
 | `--no-cuda` | `INSTALL_CUDA=false` | `true` | Skip installing NVIDIA CUDA toolkit inside the container |
 | `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
+| `--no-workaround-krdp-fractional-scaling` | `WORKAROUND_KRDP_FRACTIONAL_SCALING=false` | `true` | Use stock Fedora `krdp` instead of building a locally patched copy with the fractional scaling pointer-offset fix |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
 | `--recreate` | — | — | Delete an existing container with the same name first |
 

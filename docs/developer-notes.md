@@ -16,7 +16,7 @@ Internal architecture, verification commands, service management, and maintenanc
   - Host port exposure uses an Incus `proxy` device (`listen=tcp:<addr>:<port> connect=tcp:127.0.0.1:3389`).
 - **GPU, Vulkan & CUDA:**
   - KWin 6's `--virtual` OpenGL/EGL compositor and hardware Vulkan require a DRM render node (`/dev/dri/renderD*`) and `libglvnd-gles`, `mesa-dri-drivers`, `mesa-vulkan-drivers`, and `vulkan-loader`.
-  - When an NVIDIA GPU is selected (via `--gpu auto`, `--gpu nvidia`, `--gpu nvidia:<index|pci|uuid>`, or a PCI/DRM ID with vendor `0x10de`), Incus `nvidia.runtime=true` and `nvidia.driver.capabilities=all` are enabled before first boot.
+  - When an NVIDIA GPU is selected (via `--gpu all` on an NVIDIA host, `--gpu nvidia`, `--gpu nvidia:<index|pci|uuid>`, or a PCI/DRM ID with vendor `0x10de`), Incus `nvidia.runtime=true` and `nvidia.driver.capabilities=all` are enabled before first boot.
   - CUDA installation probes NVIDIA's Fedora CUDA repositories stepping down from `$FEDORA_VERSION` to `40` and picks the newest release publishing `cuda-toolkit` (e.g., `cuda-fedora44` on Fedora 45 until `cuda-fedora45` publishes `cuda-toolkit`). Only `cuda-toolkit` is installed — never the `cuda` / `nvidia-driver` metapackages — so host driver libraries injected by `nvidia.runtime=true` are never shadowed.
   - Environment wiring is placed in `/etc/profile.d/cuda.sh`, `/etc/ld.so.conf.d/cuda.conf`, and `~/.config/environment.d/cuda.conf`.
 - **Isolated Docker:**
@@ -68,3 +68,14 @@ Once your host Incus includes the upstream fix:
    ```
 
 > **Note for host reboots with CUDA:** On some NVIDIA hosts, `/dev/nvidia-uvm` is not created until `nvidia_uvm` is initialized after boot. Running `nvidia-modprobe -u -c=0` via a host boot service (ordered `Before=incus-startup.service`) ensures `/dev/nvidia-uvm` exists before auto-started containers boot.
+
+## Removing the KRdp Fractional Scaling Workaround Later
+
+To work around the pointer-offset bug under fractional scaling ([gist](https://gist.github.com/oldregime/ea93872c269566ac6efda246db851b55)), `setup-fedora-kde-rdp.sh` clones the matching `krdp` tag from `https://invent.kde.org/plasma/krdp.git`, patches `src/PlasmaScreencastV1Session.cpp` to populate `d->mappingId` (including `qApp->primaryScreen()->name()` for `createWorkspaceStream()`), builds and installs into `/usr/local` (`/usr/local/bin/krdpserver`, `/usr/local/lib64/libKRdp.so.6`, `/usr/local/share/applications/org.kde.krdpserver.desktop`), registers `/usr/local/lib64` via `/etc/ld.so.conf.d/krdp-local.conf`, and launches `/usr/local/bin/krdpserver` from `start-krdp.sh`.
+
+All code for this workaround is fenced between `# >>> BEGIN WORKAROUND: krdp-fractional-scaling` and `# <<< END WORKAROUND: krdp-fractional-scaling` markers (default variable, `apply_krdp_fractional_scaling_workaround()`, CLI flag cases, and call site).
+
+Once Fedora ships a `krdp` package containing the upstream fix:
+
+1. Delete those four marked sections (plus the help/summary lines) from `setup-fedora-kde-rdp.sh`.
+2. On existing containers, switch `~/.local/bin/start-krdp.sh` back to `/usr/bin/krdpserver`, remove `/usr/local/bin/krdpserver`, `/usr/local/lib64/libKRdp*`, `/usr/local/share/applications/org.kde.krdpserver.desktop`, and `/etc/ld.so.conf.d/krdp-local.conf`, run `ldconfig`, and restart `krdp-headless.service`.

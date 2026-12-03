@@ -4,7 +4,7 @@ set -euo pipefail
 # Setup a Fedora Incus container running a headless KDE Plasma Wayland session
 # exposed over RDP (port 3389 by default) via KRdp with dynamic window resizing,
 # isolated Docker, Vulkan GPU passthrough, optional NVIDIA GPU + CUDA support,
-# and a removable workaround switch for https://github.com/lxc/incus/issues/4543.
+# and removable workarounds for lxc/incus#4543 and KRdp fractional scaling.
 
 CONTAINER_NAME="${CONTAINER_NAME:-fedora-kde-rdp}"
 USERNAME="${USERNAME:-kdeuser}"
@@ -16,11 +16,15 @@ FEDORA_VERSION="${FEDORA_VERSION:-45}"
 PASSWORD_FILE_REL="${PASSWORD_FILE_REL:-.config/krdp/password.txt}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
 INSTALL_CUDA="${INSTALL_CUDA:-true}"
-GPU_SPEC="${GPU_SPEC:-auto}"
+GPU_SPEC="${GPU_SPEC:-all}"
 GPU_SPECS=()
+KRDP_BIN="/usr/bin/krdpserver"
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
 # <<< END WORKAROUND: lxc/incus#4543
+# >>> BEGIN WORKAROUND: krdp-fractional-scaling (https://gist.github.com/oldregime/ea93872c269566ac6efda246db851b55)
+WORKAROUND_KRDP_FRACTIONAL_SCALING="${WORKAROUND_KRDP_FRACTIONAL_SCALING:-true}"
+# <<< END WORKAROUND: krdp-fractional-scaling
 RECREATE=false
 
 usage() {
@@ -39,8 +43,7 @@ Options:
   -s, --scale <factor>          Wayland display scale factor (default: ${SCALE})
   -p, --port <port>             Host TCP port to expose RDP on (default: ${RDP_PORT})
   -l, --listen-address <addr>   Host bind address for RDP proxy (default: ${LISTEN_ADDRESS})
-      --gpu <spec>              GPU passthrough specification (repeatable; default: auto):
-                                  auto           Pass through host GPU(s); enable NVIDIA runtime if present
+      --gpu <spec>              GPU passthrough specification (repeatable; default: all):
                                   all            Pass through all physical host GPUs
                                   nvidia         Pass through all NVIDIA GPUs (enables nvidia.runtime)
                                   nvidia:<sel>   Pass through a specific NVIDIA GPU by index (0, 1, ...),
@@ -54,6 +57,9 @@ Options:
       --workaround-incus-4543   Work around lxc/incus#4543 by attaching unix-char devices for
                                 NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
                                 dynamically emits cgroup2 devices.allow across host reboots
+      --no-workaround-krdp-fractional-scaling
+                                Use stock Fedora krdp instead of building a locally patched copy
+                                with the fractional-scaling pointer-offset fix
       --fedora-version <ver>    Fedora image version from images: remote (default: ${FEDORA_VERSION})
       --recreate                Delete existing container with the same name first
   -h, --help                    Show this help message
@@ -61,11 +67,11 @@ Options:
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, RDP_PORT, LISTEN_ADDRESS,
   FEDORA_VERSION, GPU_SPEC, INSTALL_DOCKER, INSTALL_CUDA, WORKAROUND_INCUS_4543,
-  RDP_PASSWORD (if unset, prompts interactively).
+  WORKAROUND_KRDP_FRACTIONAL_SCALING, RDP_PASSWORD (if unset, prompts interactively).
 
 Examples:
   $(basename "$0") -n work-kde -u alice -r hd
-  $(basename "$0") -n design-4k -u bob -r 4k -s 2
+  $(basename "$0") -n design-4k -u bob -r 4k -s 1.5
   $(basename "$0") -n ml-box -u dev -r 4k --gpu nvidia:0 --workaround-incus-4543
   $(basename "$0") -n dual-gpu -u dev --gpu pci:0000:00:04.0 --gpu nvidia:0
 EOF
@@ -85,9 +91,8 @@ err() {
 }
 
 normalize_pci_addr() {
-  local raw="$1"
-  raw="${raw,,}"
-  # nvidia-smi prints 8-digit domains like 00000000:01:00.0 -> normalize to 0000:01:00.0
+  local raw="${1,,}"
+  # nvidia-smi prints 8-digit domains (00000000:01:00.0) -> normalize to 0000:01:00.0
   if [[ "$raw" =~ ^0000([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])$ ]]; then
     printf '%s\n' "${BASH_REMATCH[1]}"
   elif [[ "$raw" =~ ^([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])$ ]]; then
@@ -99,100 +104,148 @@ normalize_pci_addr() {
   fi
 }
 
-host_has_nvidia_gpu() {
-  if [[ -e /dev/nvidiactl ]]; then
-    return 0
-  fi
-  local dev vendor
+is_nvidia_vendor_file() {
+  local vendor_file="$1"
+  [[ -r "$vendor_file" ]] && [[ "$(tr '[:upper:]' '[:lower:]' < "$vendor_file")" == "0x10de" ]]
+}
+
+list_host_nvidia_pcis() {
+  local dev
   for dev in /sys/bus/pci/devices/*; do
-    [[ -r "${dev}/vendor" ]] || continue
-    vendor="$(<"${dev}/vendor")"
-    if [[ "${vendor,,}" == "0x10de" ]]; then
-      # Match display/3D/VGA/processing accelerator classes (0x03xxxx)
-      if [[ -r "${dev}/class" ]]; then
-        local cls
-        cls="$(<"${dev}/class")"
-        if [[ "${cls,,}" == 0x03* ]]; then
-          return 0
-        fi
-      fi
+    [[ -r "${dev}/class" ]] || continue
+    if is_nvidia_vendor_file "${dev}/vendor" && [[ "$(tr '[:upper:]' '[:lower:]' < "${dev}/class")" == 0x03* ]]; then
+      basename "$dev"
     fi
   done
+}
+
+host_has_nvidia_gpu() {
+  [[ -e /dev/nvidiactl ]] || [[ -n "$(list_host_nvidia_pcis)" ]]
+}
+
+query_nvidia_smi_pci() {
+  local field="$1" want="$2" key bus_id
+  command -v nvidia-smi >/dev/null 2>&1 || return 1
+  while IFS=, read -r key bus_id; do
+    key="${key// /}"
+    bus_id="${bus_id// /}"
+    if [[ "$key" == "$want" ]]; then
+      normalize_pci_addr "$bus_id"
+      return $?
+    fi
+  done < <(nvidia-smi --query-gpu="${field},pci.bus_id" --format=csv,noheader)
   return 1
 }
 
-pci_addr_is_nvidia() {
-  local pci="$1"
-  local vendor_file="/sys/bus/pci/devices/${pci}/vendor"
-  if [[ -r "$vendor_file" ]]; then
-    local vendor
-    vendor="$(<"$vendor_file")"
-    [[ "${vendor,,}" == "0x10de" ]]
-    return $?
-  fi
-  return 1
-}
+resolve_nvidia_pci() {
+  local sel="$1" pci=""
 
-resolve_nvidia_selector_to_pci() {
-  local sel="$1"
-  local pci=""
-
-  # Case 1: explicit PCI address (0000:01:00.0 or 01:00.0 or 00000000:01:00.0)
   if pci="$(normalize_pci_addr "$sel" 2>/dev/null)"; then
-    [[ -d "/sys/bus/pci/devices/${pci}" ]] || err "PCI GPU device '${pci}' not found on host."
     printf '%s\n' "$pci"
     return 0
   fi
 
-  # Case 2: GPU UUID (GPU-...)
   if [[ "$sel" == GPU-* || "$sel" == MIG-* ]]; then
-    command -v nvidia-smi >/dev/null 2>&1 || err "Cannot resolve NVIDIA GPU UUID '${sel}': 'nvidia-smi' not found on host."
-    local line uuid bus_id
-    while IFS=, read -r uuid bus_id; do
-      uuid="${uuid// /}"
-      bus_id="${bus_id// /}"
-      if [[ "$uuid" == "$sel" ]]; then
-        pci="$(normalize_pci_addr "$bus_id")" || err "Failed to parse PCI bus ID '${bus_id}' from nvidia-smi."
-        printf '%s\n' "$pci"
-        return 0
-      fi
-    done < <(nvidia-smi --query-gpu=uuid,pci.bus_id --format=csv,noheader)
-    err "NVIDIA GPU UUID '${sel}' not found via nvidia-smi."
+    pci="$(query_nvidia_smi_pci uuid "$sel")" \
+      || err "NVIDIA GPU UUID '${sel}' not found via nvidia-smi."
+    printf '%s\n' "$pci"
+    return 0
   fi
 
-  # Case 3: numeric NVIDIA GPU index (0, 1, ...)
   if [[ "$sel" =~ ^[0-9]+$ ]]; then
-    if command -v nvidia-smi >/dev/null 2>&1; then
-      local line idx bus_id
-      while IFS=, read -r idx bus_id; do
-        idx="${idx// /}"
-        bus_id="${bus_id// /}"
-        if [[ "$idx" == "$sel" ]]; then
-          pci="$(normalize_pci_addr "$bus_id")" || err "Failed to parse PCI bus ID '${bus_id}' from nvidia-smi."
-          printf '%s\n' "$pci"
-          return 0
-        fi
-      done < <(nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader)
-      err "NVIDIA GPU index '${sel}' not found via nvidia-smi."
-    else
-      # Fallback: enumerate NVIDIA display/3D PCI devices in sorted order
-      local -a nv_pcis=()
-      local dev vendor cls
-      for dev in /sys/bus/pci/devices/*; do
-        [[ -r "${dev}/vendor" && -r "${dev}/class" ]] || continue
-        vendor="$(<"${dev}/vendor")"
-        cls="$(<"${dev}/class")"
-        if [[ "${vendor,,}" == "0x10de" && "${cls,,}" == 0x03* ]]; then
-          nv_pcis+=("$(basename "$dev")")
-        fi
-      done
-      (( ${#nv_pcis[@]} > sel )) || err "NVIDIA GPU index '${sel}' not found on host (found ${#nv_pcis[@]} NVIDIA GPU(s))."
-      printf '%s\n' "${nv_pcis[$sel]}"
+    if pci="$(query_nvidia_smi_pci index "$sel")"; then
+      printf '%s\n' "$pci"
       return 0
     fi
+    local -a nv_pcis=()
+    mapfile -t nv_pcis < <(list_host_nvidia_pcis)
+    (( ${#nv_pcis[@]} > sel )) \
+      || err "NVIDIA GPU index '${sel}' not found on host (found ${#nv_pcis[@]} NVIDIA GPU(s))."
+    printf '%s\n' "${nv_pcis[$sel]}"
+    return 0
   fi
 
   err "Invalid NVIDIA GPU selector '${sel}'. Use an index (0, 1, ...), PCI address (0000:01:00.0), or UUID (GPU-...)."
+}
+
+add_gpu_device() {
+  local args="$1" is_nv="${2:-false}"
+  RESOLVED_GPU_DEVICES+=("$args")
+  if [[ "$is_nv" == true ]]; then
+    NVIDIA_ENABLED=true
+  fi
+}
+
+add_pci_gpu() {
+  local raw="$1" force_nv="${2:-false}" pci is_nv="$force_nv"
+  pci="$(normalize_pci_addr "$raw")" || err "Invalid PCI address '${raw}'."
+  [[ -d "/sys/bus/pci/devices/${pci}" ]] || err "PCI GPU device '${pci}' not found on host."
+  if is_nvidia_vendor_file "/sys/bus/pci/devices/${pci}/vendor"; then
+    is_nv=true
+  fi
+  add_gpu_device "gputype=physical pci=${pci} mode=0666" "$is_nv"
+}
+
+add_drm_gpu() {
+  local drm_id="$1" is_nv=false
+  [[ "$drm_id" =~ ^[0-9]+$ ]] || err "Invalid DRM card ID '${drm_id}'."
+  if is_nvidia_vendor_file "/sys/class/drm/card${drm_id}/device/vendor"; then
+    is_nv=true
+  fi
+  add_gpu_device "gputype=physical id=${drm_id} mode=0666" "$is_nv"
+}
+
+resolve_gpu_specs() {
+  RESOLVED_GPU_DEVICES=()
+  NVIDIA_ENABLED=false
+
+  local spec spec_lc nv_sel nv_pci
+  for spec in "${GPU_SPECS[@]}"; do
+    spec_lc="${spec,,}"
+    case "$spec_lc" in
+      none)
+        RESOLVED_GPU_DEVICES=()
+        NVIDIA_ENABLED=false
+        ;;
+      all)
+        if host_has_nvidia_gpu; then
+          add_gpu_device "gputype=physical mode=0666" true
+        elif [[ -d /dev/dri ]]; then
+          add_gpu_device "gputype=physical mode=0666" false
+        else
+          warn "No host GPU (/dev/dri or NVIDIA) detected; skipping GPU passthrough."
+        fi
+        ;;
+      nvidia)
+        host_has_nvidia_gpu || err "No NVIDIA GPU detected on this host (--gpu nvidia)."
+        add_gpu_device "gputype=physical vendorid=10de mode=0666" true
+        ;;
+      nvidia:*)
+        nv_sel="${spec#*:}"
+        [[ -n "$nv_sel" ]] || err "Missing NVIDIA GPU selector in '--gpu ${spec}'."
+        nv_pci="$(resolve_nvidia_pci "$nv_sel")"
+        add_pci_gpu "$nv_pci" true
+        ;;
+      pci:*)
+        add_pci_gpu "${spec#*:}" false
+        ;;
+      id:*)
+        add_drm_gpu "${spec#*:}"
+        ;;
+      card[0-9]*)
+        add_drm_gpu "${spec_lc#card}"
+        ;;
+      *)
+        if [[ "$spec" =~ ^[0-9]+$ ]]; then
+          add_drm_gpu "$spec"
+        elif normalize_pci_addr "$spec" >/dev/null 2>&1; then
+          add_pci_gpu "$spec" false
+        else
+          err "Unsupported --gpu value '${spec}'. Use all, none, nvidia, nvidia:<idx|pci|uuid>, pci:<addr>, or id:<N>."
+        fi
+        ;;
+    esac
+  done
 }
 
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
@@ -247,6 +300,130 @@ apply_incus_issue_4543_workaround() {
   done < <(printf '%s\n' "${!nv_nodes[@]}" | sort)
 }
 # <<< END WORKAROUND: lxc/incus#4543
+
+# >>> BEGIN WORKAROUND: krdp-fractional-scaling (https://gist.github.com/oldregime/ea93872c269566ac6efda246db851b55)
+# Remove this function (along with WORKAROUND_KRDP_FRACTIONAL_SCALING option/flags/call site)
+# once Fedora ships a KRdp release that sets d->mappingId in PlasmaScreencastV1Session::start()
+# including the createWorkspaceStream() branch (primary screen mapping).
+apply_krdp_fractional_scaling_workaround() {
+  local ct="$1"
+
+  log "Applying KRdp fractional scaling workaround (building patched local krdpserver in /usr/local)..."
+  incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+
+KRDP_VER="$(rpm -q --qf '%{VERSION}' krdp)"
+echo "Installed Fedora krdp version: ${KRDP_VER}"
+
+# Install build tools and KRdp build dependencies from Fedora repos
+dnf install -y git cmake ninja-build gcc-c++ python3
+dnf builddep -y --enablerepo=fedora-source,updates-source krdp
+
+BUILD_DIR="/tmp/krdp-build"
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+
+if git clone --depth 1 --branch "v${KRDP_VER}" https://invent.kde.org/plasma/krdp.git "${BUILD_DIR}/src" 2>/dev/null; then
+  echo "Cloned krdp tag v${KRDP_VER}"
+else
+  echo "Tag v${KRDP_VER} not found; cloning Plasma/6.8 branch"
+  git clone --depth 1 --branch "Plasma/6.8" https://invent.kde.org/plasma/krdp.git "${BUILD_DIR}/src"
+fi
+
+python3 - "${BUILD_DIR}/src/src/PlasmaScreencastV1Session.cpp" <<'PYEOF'
+import pathlib, sys
+
+path = pathlib.Path(sys.argv[1])
+src = path.read_text()
+
+# 1. Ensure <QScreen> is included for qApp->primaryScreen()->name()
+if "#include <QScreen>" not in src:
+    assert "#include <QGuiApplication>" in src, "Expected #include <QGuiApplication>"
+    src = src.replace("#include <QGuiApplication>", "#include <QGuiApplication>\n#include <QScreen>", 1)
+
+# 2. Ensure Private has QString mappingId;
+if "QString mappingId;" not in src:
+    target = "    int eisCookie = 0;\n};"
+    assert target in src, "Expected eisCookie field in PlasmaScreencastV1Session::Private"
+    src = src.replace(
+        target,
+        "    int eisCookie = 0;\n"
+        "    // Name of the streamed output, KWin uses it to map absolute pointer positions\n"
+        "    QString mappingId;\n"
+        "};",
+        1,
+    )
+
+# 3. Ensure virtualMonitor() sets mappingId
+vm_call = "d->request.reset(d->m_screencasting.createVirtualMonitorStream(vm->name, vm->size, vm->dpr, Screencasting::Metadata));"
+assert vm_call in src, "Expected createVirtualMonitorStream call"
+if 'd->mappingId = "Virtual-"_L1 + vm->name;' not in src:
+    src = src.replace(
+        vm_call,
+        vm_call + '\n        d->mappingId = "Virtual-"_L1 + vm->name;',
+        1,
+    )
+
+# 4. Ensure activeStream() sets mappingId
+out_call = "d->request.reset(d->m_screencasting.createOutputStream(screen, Screencasting::Metadata));"
+assert out_call in src, "Expected createOutputStream call"
+if "d->mappingId = screen->name();" not in src:
+    src = src.replace(
+        out_call,
+        out_call + "\n        d->mappingId = screen->name();",
+        1,
+    )
+
+# 5. Apply gist workaround: set mappingId to primary screen in createWorkspaceStream()
+ws_call = "d->request.reset(d->m_screencasting.createWorkspaceStream(Screencasting::Metadata));"
+assert ws_call in src, "Expected createWorkspaceStream call"
+if "qApp->primaryScreen()" not in src:
+    src = src.replace(
+        ws_call,
+        ws_call
+        + "\n        if (auto primary = qApp->primaryScreen()) {\n"
+        + "            d->mappingId = primary->name();\n"
+        + "        }",
+        1,
+    )
+
+# 6. Pass d->mappingId into EiConnection::sendEvent()
+if "d->eiConnection->sendEvent(event, size(), {});" in src:
+    src = src.replace(
+        "d->eiConnection->sendEvent(event, size(), {});",
+        "d->eiConnection->sendEvent(event, size(), d->mappingId);",
+        1,
+    )
+
+assert "d->eiConnection->sendEvent(event, size(), d->mappingId);" in src, "sendEvent not patched"
+assert "qApp->primaryScreen()" in src, "primaryScreen mappingId not patched"
+
+path.write_text(src)
+print("Patched", path)
+PYEOF
+
+cmake -G Ninja \
+  -S "${BUILD_DIR}/src" \
+  -B "${BUILD_DIR}/build" \
+  -DCMAKE_INSTALL_PREFIX=/usr/local \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF \
+  -DBUILD_EXAMPLES=OFF
+
+cmake --build "${BUILD_DIR}/build" -j"$(nproc)"
+cmake --install "${BUILD_DIR}/build"
+
+cat <<'EOF' > /etc/ld.so.conf.d/krdp-local.conf
+/usr/local/lib64
+EOF
+ldconfig
+
+rm -rf "$BUILD_DIR"
+REMOTE_EOF
+
+  KRDP_BIN="/usr/local/bin/krdpserver"
+}
+# <<< END WORKAROUND: krdp-fractional-scaling
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -304,6 +481,16 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     # <<< END WORKAROUND: lxc/incus#4543
+    # >>> BEGIN WORKAROUND: krdp-fractional-scaling
+    --workaround-krdp-fractional-scaling)
+      WORKAROUND_KRDP_FRACTIONAL_SCALING=true
+      shift
+      ;;
+    --no-workaround-krdp-fractional-scaling)
+      WORKAROUND_KRDP_FRACTIONAL_SCALING=false
+      shift
+      ;;
+    # <<< END WORKAROUND: krdp-fractional-scaling
     --fedora-version)
       [[ $# -ge 2 ]] || err "Missing value for $1"
       FEDORA_VERSION="$2"
@@ -373,87 +560,7 @@ if ! incus info >/dev/null 2>&1; then
 fi
 
 # Resolve GPU specifications up-front before creating the container so invalid specs fail fast
-RESOLVED_GPU_DEVICES=()
-NVIDIA_ENABLED=false
-
-for spec in "${GPU_SPECS[@]}"; do
-  spec_lc="${spec,,}"
-  case "$spec_lc" in
-    none)
-      RESOLVED_GPU_DEVICES=()
-      NVIDIA_ENABLED=false
-      ;;
-    auto)
-      if host_has_nvidia_gpu; then
-        RESOLVED_GPU_DEVICES+=("gputype=physical mode=0666")
-        NVIDIA_ENABLED=true
-      elif [[ -d /dev/dri ]]; then
-        RESOLVED_GPU_DEVICES+=("gputype=physical mode=0666")
-      else
-        warn "Host /dev/dri and NVIDIA GPU not found; skipping GPU passthrough. KWin Wayland screencasting and hardware Vulkan require a DRM/GPU device."
-      fi
-      ;;
-    all)
-      RESOLVED_GPU_DEVICES+=("gputype=physical mode=0666")
-      if host_has_nvidia_gpu; then
-        NVIDIA_ENABLED=true
-      fi
-      ;;
-    nvidia)
-      host_has_nvidia_gpu || err "No NVIDIA GPU detected on this host (--gpu nvidia)."
-      RESOLVED_GPU_DEVICES+=("gputype=physical vendorid=10de mode=0666")
-      NVIDIA_ENABLED=true
-      ;;
-    nvidia:*)
-      nv_sel="${spec#*:}"
-      [[ -n "$nv_sel" ]] || err "Missing NVIDIA GPU selector in '--gpu ${spec}'."
-      nv_pci="$(resolve_nvidia_selector_to_pci "$nv_sel")"
-      RESOLVED_GPU_DEVICES+=("gputype=physical pci=${nv_pci} mode=0666")
-      NVIDIA_ENABLED=true
-      ;;
-    pci:*)
-      pci_raw="${spec#*:}"
-      pci_addr="$(normalize_pci_addr "$pci_raw")" || err "Invalid PCI address '${pci_raw}' in '--gpu ${spec}'."
-      [[ -d "/sys/bus/pci/devices/${pci_addr}" ]] || err "PCI device '${pci_addr}' not found on host."
-      RESOLVED_GPU_DEVICES+=("gputype=physical pci=${pci_addr} mode=0666")
-      if pci_addr_is_nvidia "$pci_addr"; then
-        NVIDIA_ENABLED=true
-      fi
-      ;;
-    id:*)
-      drm_id="${spec#*:}"
-      [[ "$drm_id" =~ ^[0-9]+$ ]] || err "Invalid DRM card ID '${drm_id}' in '--gpu ${spec}'."
-      RESOLVED_GPU_DEVICES+=("gputype=physical id=${drm_id} mode=0666")
-      if [[ -r "/sys/class/drm/card${drm_id}/device/vendor" ]] && [[ "$(<"/sys/class/drm/card${drm_id}/device/vendor")" == "0x10de" ]]; then
-        NVIDIA_ENABLED=true
-      fi
-      ;;
-    card[0-9]*)
-      drm_id="${spec_lc#card}"
-      [[ "$drm_id" =~ ^[0-9]+$ ]] || err "Invalid DRM card '${spec}'."
-      RESOLVED_GPU_DEVICES+=("gputype=physical id=${drm_id} mode=0666")
-      if [[ -r "/sys/class/drm/card${drm_id}/device/vendor" ]] && [[ "$(<"/sys/class/drm/card${drm_id}/device/vendor")" == "0x10de" ]]; then
-        NVIDIA_ENABLED=true
-      fi
-      ;;
-    *)
-      if [[ "$spec" =~ ^[0-9]+$ ]]; then
-        RESOLVED_GPU_DEVICES+=("gputype=physical id=${spec} mode=0666")
-        if [[ -r "/sys/class/drm/card${spec}/device/vendor" ]] && [[ "$(<"/sys/class/drm/card${spec}/device/vendor")" == "0x10de" ]]; then
-          NVIDIA_ENABLED=true
-        fi
-      elif pci_addr="$(normalize_pci_addr "$spec" 2>/dev/null)"; then
-        [[ -d "/sys/bus/pci/devices/${pci_addr}" ]] || err "PCI device '${pci_addr}' not found on host."
-        RESOLVED_GPU_DEVICES+=("gputype=physical pci=${pci_addr} mode=0666")
-        if pci_addr_is_nvidia "$pci_addr"; then
-          NVIDIA_ENABLED=true
-        fi
-      else
-        err "Unsupported --gpu value '${spec}'. Use auto, all, none, nvidia, nvidia:<idx|pci|uuid>, pci:<addr>, or id:<N>."
-      fi
-      ;;
-  esac
-done
+resolve_gpu_specs
 
 if [[ "$NVIDIA_ENABLED" == true ]]; then
   if ! command -v nvidia-container-cli >/dev/null 2>&1; then
@@ -603,6 +710,12 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   curl \
   ca-certificates
 
+# >>> BEGIN WORKAROUND: krdp-fractional-scaling
+if [[ "$WORKAROUND_KRDP_FRACTIONAL_SCALING" == true ]]; then
+  apply_krdp_fractional_scaling_workaround "$CONTAINER_NAME"
+fi
+# <<< END WORKAROUND: krdp-fractional-scaling
+
 if [[ "$INSTALL_DOCKER" == true ]]; then
   log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
   incus exec "$CONTAINER_NAME" -- dnf install -y \
@@ -707,6 +820,7 @@ incus exec "$CONTAINER_NAME" -- env \
   SCALE="$SCALE" \
   INSTALL_DOCKER="$INSTALL_DOCKER" \
   INSTALL_CUDA="$INSTALL_CUDA" \
+  KRDP_BIN="$KRDP_BIN" \
   bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
@@ -834,7 +948,7 @@ fi
 
 RDP_PASS="\$(tr -d '\r\n' < "\$PASS_FILE")"
 
-exec /usr/bin/krdpserver \\
+exec '${KRDP_BIN}' \\
   --desktopfile org.kde.krdpserver \\
   --plasma \\
   --mode SharedAccess \\
@@ -911,7 +1025,9 @@ Fedora KDE Plasma Wayland RDP container is ready!
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
+  KRdp binary    : ${KRDP_BIN}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
+  KRdp scale WA  : ${WORKAROUND_KRDP_FRACTIONAL_SCALING}
 
 Connect examples:
   # FreeRDP (with dynamic window resizing):
