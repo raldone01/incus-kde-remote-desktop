@@ -7,6 +7,7 @@
 # optional NVIDIA GPU + CUDA support, dev/build tools, VS Code, and a removable
 # workaround switch for https://github.com/lxc/incus/issues/4543.
 
+SETUP_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTAINER_NAME="${CONTAINER_NAME:-fedora-kde-rdp}"
 USERNAME="${USERNAME:-kdeuser}"
 RESOLUTION="${RESOLUTION:-hd}"
@@ -26,6 +27,12 @@ MEMORY_LIMIT="${MEMORY_LIMIT:-}"
 STORAGE_LIMIT="${STORAGE_LIMIT:-}"
 EGRESS_ONLY="${EGRESS_ONLY:-false}"
 EGRESS_ONLY_ACL_NAME="${EGRESS_ONLY_ACL_NAME:-egress-public-only}"
+RPM_CACHE="${RPM_CACHE:-false}"
+RPM_CACHE_DIR="${RPM_CACHE_DIR:-}"
+RESOLVED_RPM_CACHE_DIR=""
+RPM_CACHE_ATTACHED=false
+DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-5}"
+DOWNLOAD_RETRY_DELAY="${DOWNLOAD_RETRY_DELAY:-5}"
 GPU_SPECS=()
 AUTHORIZED_KEY_INPUTS=()
 RESOLVED_AUTHORIZED_KEYS=()
@@ -93,6 +100,9 @@ Options:
                                   (raldone01/kpipewire) into /usr/local/lib64 to override stock
                                   kpipewire with Vulkan Video hardware encoding support
       --fedora-version <ver>      Fedora image version from images: remote (default: ${FEDORA_VERSION})
+      --rpm-cache                 Cache downloaded Fedora RPMs & DNF5 metadata in a local host
+                                  folder (<repo>/.rpm-cache/fedora-<ver>) during provisioning
+      --rpm-cache-dir <dir>       Enable --rpm-cache using a custom host cache directory
       --recreate                  Delete existing container with the same name first
   -h, --help                      Show this help message
 
@@ -100,6 +110,7 @@ Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
   PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
   CPU_LIMIT, MEMORY_LIMIT, STORAGE_LIMIT, EGRESS_ONLY, EGRESS_ONLY_ACL_NAME,
+  RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
   WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
   SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
@@ -124,6 +135,32 @@ warn() {
 err() {
   printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2
   exit 1
+}
+
+retry_cmd() {
+  local desc="$1"
+  shift
+  local attempt=1 max_attempts="$DOWNLOAD_RETRIES" delay="$DOWNLOAD_RETRY_DELAY" rc=0
+  while true; do
+    rc=0
+    "$@" || rc=$?
+    if (( rc == 0 )); then
+      return 0
+    fi
+    if (( attempt >= max_attempts )); then
+      warn "${desc} failed after ${max_attempts} attempt(s) (exit ${rc})."
+      return "$rc"
+    fi
+    warn "${desc} failed (attempt ${attempt}/${max_attempts}, exit ${rc}); retrying in ${delay}s..."
+    if (( delay > 0 )); then
+      sleep "$delay"
+    fi
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+    if (( delay > 60 )); then
+      delay=60
+    fi
+  done
 }
 
 normalize_pci_addr() {
@@ -402,32 +439,30 @@ install_vaapi_drivers() {
   fi
 
   log "Installing VA-API support inside container (accelerators: ${VAAPI_SUMMARY})..."
-  incus exec "$ct" -- env \
-    FEDORA_VERSION="$FEDORA_VERSION" \
-    VAAPI_AMD="$VAAPI_AMD" \
-    VAAPI_INTEL="$VAAPI_INTEL" \
-    VAAPI_NVIDIA="$VAAPI_NVIDIA" \
-    bash -s <<'REMOTE_EOF'
-set -euo pipefail
+  retry_cmd "Install libva and libva-utils" \
+    incus exec "$ct" -- dnf install -y libva libva-utils
 
-dnf install -y libva libva-utils
-
-if [[ "$VAAPI_AMD" == true ]]; then
-  dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm"
-  dnf install -y --allowerasing mesa-va-drivers-freeworld
-fi
-
-if [[ "$VAAPI_INTEL" == true ]]; then
-  dnf install -y libva-intel-media-driver
-  if dnf install -y "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm"; then
-    dnf install -y --allowerasing intel-media-driver || true
+  if [[ "$VAAPI_AMD" == true ]]; then
+    retry_cmd "Install RPM Fusion Free release" \
+      incus exec "$ct" -- dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm"
+    retry_cmd "Install mesa-va-drivers-freeworld" \
+      incus exec "$ct" -- dnf install -y --allowerasing mesa-va-drivers-freeworld
   fi
-fi
 
-if [[ "$VAAPI_NVIDIA" == true ]]; then
-  dnf install -y libva-nvidia-driver
-fi
-REMOTE_EOF
+  if [[ "$VAAPI_INTEL" == true ]]; then
+    retry_cmd "Install libva-intel-media-driver" \
+      incus exec "$ct" -- dnf install -y libva-intel-media-driver
+    if retry_cmd "Install RPM Fusion Nonfree release" \
+      incus exec "$ct" -- dnf install -y "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm"; then
+      retry_cmd "Install intel-media-driver" \
+        incus exec "$ct" -- dnf install -y --allowerasing intel-media-driver || true
+    fi
+  fi
+
+  if [[ "$VAAPI_NVIDIA" == true ]]; then
+    retry_cmd "Install libva-nvidia-driver" \
+      incus exec "$ct" -- dnf install -y libva-nvidia-driver
+  fi
 }
 
 prompt_password() {
@@ -598,27 +633,47 @@ apply_incus_issue_4543_workaround() {
 apply_kpipewire_vulkan_workaround() {
   local ct="$1"
   log "Workaround kpipewire-vulkan: building and installing kpipewire (${KPIPEWIRE_VULKAN_BRANCH}) into /usr/local/lib64..."
+  retry_cmd "Install kpipewire-vulkan build dependencies" \
+    incus exec "$ct" -- dnf install -y \
+      git cmake ninja-build gcc-c++ pkgconf-pkg-config \
+      extra-cmake-modules \
+      qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
+      kf6-ki18n-devel kf6-kcoreaddons-devel \
+      pipewire-devel libepoxy-devel libdrm-devel libva-devel \
+      mesa-libEGL-devel mesa-libgbm-devel \
+      vulkan-headers vulkan-loader-devel \
+      libavcodec-free-devel libavutil-free-devel libavformat-free-devel \
+      libavfilter-free-devel libswscale-free-devel
+
   incus exec "$ct" -- env \
     KPIPEWIRE_VULKAN_REPO="$KPIPEWIRE_VULKAN_REPO" \
     KPIPEWIRE_VULKAN_BRANCH="$KPIPEWIRE_VULKAN_BRANCH" \
+    DOWNLOAD_RETRIES="$DOWNLOAD_RETRIES" \
+    DOWNLOAD_RETRY_DELAY="$DOWNLOAD_RETRY_DELAY" \
     bash -s <<'REMOTE_EOF'
 set -euo pipefail
-
-dnf install -y \
-  git cmake ninja-build gcc-c++ pkgconf-pkg-config \
-  extra-cmake-modules \
-  qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
-  kf6-ki18n-devel kf6-kcoreaddons-devel \
-  pipewire-devel libepoxy-devel libdrm-devel libva-devel \
-  mesa-libEGL-devel mesa-libgbm-devel \
-  vulkan-headers vulkan-loader-devel \
-  libavcodec-free-devel libavutil-free-devel libavformat-free-devel \
-  libavfilter-free-devel libswscale-free-devel
 
 BUILD_ROOT="$(mktemp -d /tmp/kpipewire-vulkan.XXXXXX)"
 trap 'rm -rf "$BUILD_ROOT"' EXIT
 
-git clone --depth 1 --branch "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_REPO" "${BUILD_ROOT}/src"
+attempt=1
+delay="$DOWNLOAD_RETRY_DELAY"
+while true; do
+  rm -rf "${BUILD_ROOT}/src"
+  if git clone --depth 1 --branch "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_REPO" "${BUILD_ROOT}/src"; then
+    break
+  fi
+  if (( attempt >= DOWNLOAD_RETRIES )); then
+    echo "ERROR: git clone of ${KPIPEWIRE_VULKAN_REPO} failed after ${DOWNLOAD_RETRIES} attempt(s)." >&2
+    exit 1
+  fi
+  echo "WARNING: git clone failed (attempt ${attempt}/${DOWNLOAD_RETRIES}); retrying in ${delay}s..." >&2
+  (( delay > 0 )) && sleep "$delay"
+  attempt=$((attempt + 1))
+  delay=$((delay * 2))
+  (( delay > 60 )) && delay=60
+done
+
 cmake -S "${BUILD_ROOT}/src" -B "${BUILD_ROOT}/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -674,6 +729,89 @@ configure_egress_only_acl() {
     security.acls.default.ingress.action=allow
 }
 
+resolve_rpm_cache_dir() {
+  RESOLVED_RPM_CACHE_DIR=""
+  if [[ "$RPM_CACHE" != true ]]; then
+    return 0
+  fi
+
+  local base="${RPM_CACHE_DIR:-${SETUP_SCRIPT_DIR}/.rpm-cache}"
+  if [[ "$base" == "~" ]]; then
+    base="${HOME}"
+  elif [[ "$base" == "~/"* ]]; then
+    base="${HOME}/${base#~/}"
+  fi
+
+  if [[ "$base" != /* ]]; then
+    base="$(pwd)/${base}"
+  fi
+
+  while [[ "$base" != "/" && "$base" == */ ]]; do
+    base="${base%/}"
+  done
+
+  [[ "$base" != "/" ]] || err "Refusing to use '/' as --rpm-cache-dir."
+  [[ ! -e "$base" || -d "$base" ]] || err "RPM cache path exists and is not a directory: '${base}'"
+
+  RESOLVED_RPM_CACHE_DIR="${base}/fedora-${FEDORA_VERSION}"
+  [[ ! -e "$RESOLVED_RPM_CACHE_DIR" || -d "$RESOLVED_RPM_CACHE_DIR" ]] \
+    || err "RPM cache subdirectory exists and is not a directory: '${RESOLVED_RPM_CACHE_DIR}'"
+}
+
+attach_rpm_cache() {
+  local ct="$1"
+  [[ "$RPM_CACHE" == true && -n "$RESOLVED_RPM_CACHE_DIR" ]] || return 0
+
+  mkdir -p "$RESOLVED_RPM_CACHE_DIR"
+  log "Attaching local Fedora RPM cache '${RESOLVED_RPM_CACHE_DIR}' -> '/var/cache/libdnf5'..."
+  incus config device add "$ct" rpm-cache disk \
+    "source=${RESOLVED_RPM_CACHE_DIR}" \
+    path=/var/cache/libdnf5 \
+    shift=true
+  RPM_CACHE_ATTACHED=true
+}
+
+enable_rpm_cache_in_container() {
+  local ct="$1"
+  [[ "$RPM_CACHE_ATTACHED" == true ]] || return 0
+
+  incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+mkdir -p /etc/dnf/libdnf5.conf.d
+cat <<'EOF' > /etc/dnf/libdnf5.conf.d/99-rpm-cache.conf
+[main]
+keepcache=True
+EOF
+REMOTE_EOF
+}
+
+detach_rpm_cache() {
+  local ct="$1" quiet="${2:-false}"
+  [[ "$RPM_CACHE_ATTACHED" == true ]] || return 0
+
+  local host_uid host_gid
+  host_uid="$(id -u)"
+  host_gid="$(id -g)"
+
+  if [[ "$quiet" != true ]]; then
+    log "Detaching local Fedora RPM cache from '${ct}'..."
+  fi
+
+  incus exec "$ct" -- env HOST_UID="$host_uid" HOST_GID="$host_gid" bash -s <<'REMOTE_EOF' >/dev/null 2>&1 || true
+rm -f /etc/dnf/libdnf5.conf.d/99-rpm-cache.conf
+if [[ -d /var/cache/libdnf5 ]]; then
+  chown -R "${HOST_UID}:${HOST_GID}" /var/cache/libdnf5
+fi
+REMOTE_EOF
+
+  if [[ "$quiet" == true ]]; then
+    incus config device remove "$ct" rpm-cache >/dev/null 2>&1 || true
+  else
+    incus config device remove "$ct" rpm-cache
+  fi
+  RPM_CACHE_ATTACHED=false
+}
+
 install_vscode() {
   local ct="$1"
   if [[ "$INSTALL_VSCODE" != true ]]; then
@@ -681,9 +819,10 @@ install_vscode() {
   fi
 
   log "Installing Visual Studio Code inside container..."
+  retry_cmd "Import Microsoft RPM GPG key" \
+    incus exec "$ct" -- rpm --import https://packages.microsoft.com/keys/microsoft.asc
   incus exec "$ct" -- bash -s <<'REMOTE_EOF'
 set -euo pipefail
-rpm --import https://packages.microsoft.com/keys/microsoft.asc
 cat <<'EOF' > /etc/yum.repos.d/vscode.repo
 [code]
 name=Visual Studio Code
@@ -694,8 +833,9 @@ type=rpm-md
 gpgcheck=1
 gpgkey=https://packages.microsoft.com/keys/microsoft.asc
 EOF
-dnf install -y code
 REMOTE_EOF
+  retry_cmd "Install Visual Studio Code" \
+    incus exec "$ct" -- dnf install -y code
 }
 
 parse_args() {
@@ -812,6 +952,16 @@ parse_args() {
         FEDORA_VERSION="$2"
         shift 2
         ;;
+      --rpm-cache)
+        RPM_CACHE=true
+        shift
+        ;;
+      --rpm-cache-dir)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        RPM_CACHE=true
+        RPM_CACHE_DIR="$2"
+        shift 2
+        ;;
       --recreate)
         RECREATE=true
         shift
@@ -877,6 +1027,12 @@ validate_inputs() {
       || err "Invalid --storage '$STORAGE_LIMIT'. Use a size with unit (e.g. 40GiB, 100GB)."
   fi
 
+  [[ "$DOWNLOAD_RETRIES" =~ ^[1-9][0-9]*$ ]] \
+    || err "Invalid DOWNLOAD_RETRIES '$DOWNLOAD_RETRIES'. Must be a positive integer."
+
+  [[ "$DOWNLOAD_RETRY_DELAY" =~ ^[0-9]+$ ]] \
+    || err "Invalid DOWNLOAD_RETRY_DELAY '$DOWNLOAD_RETRY_DELAY'. Must be a non-negative integer (seconds)."
+
   # Parse resolution preset
   case "${RESOLUTION,,}" in
     hd|fhd|1080p)
@@ -910,10 +1066,11 @@ if ! incus info >/dev/null 2>&1; then
   err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
 fi
 
-# Resolve GPU, VA-API, and SSH authorized key specs up-front so invalid inputs fail fast
+# Resolve GPU, VA-API, SSH authorized key, and RPM cache specs up-front so invalid inputs fail fast
 resolve_gpu_specs
 resolve_vaapi_support
 resolve_authorized_keys
+resolve_rpm_cache_dir
 
 if [[ "$NVIDIA_ENABLED" == true ]]; then
   if ! command -v nvidia-container-cli >/dev/null 2>&1; then
@@ -954,7 +1111,13 @@ fi
 TMP_USER_PASS_FILE="$(mktemp)"
 TMP_AUTH_KEYS_FILE="$(mktemp)"
 chmod 600 "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
-trap 'rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"' EXIT
+cleanup_setup() {
+  rm -f "${TMP_USER_PASS_FILE:-}" "${TMP_AUTH_KEYS_FILE:-}"
+  if [[ "$RPM_CACHE_ATTACHED" == true ]]; then
+    detach_rpm_cache "$CONTAINER_NAME" true
+  fi
+}
+trap cleanup_setup EXIT
 printf '%s\n' "$USER_PASSWORD" > "$TMP_USER_PASS_FILE"
 unset USER_PASSWORD
 if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -gt 0 ]]; then
@@ -962,7 +1125,8 @@ if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -gt 0 ]]; then
 fi
 
 log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
-incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
+retry_cmd "Initialize Fedora ${FEDORA_VERSION} container" \
+  incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
 
 # Apply optional Incus CPU, memory, and root disk storage limits before first boot
 if [[ -n "$CPU_LIMIT" ]]; then
@@ -1029,6 +1193,8 @@ if [[ "$WORKAROUND_INCUS_4543" == true ]]; then
 fi
 # <<< END WORKAROUND: lxc/incus#4543
 
+attach_rpm_cache "$CONTAINER_NAME"
+
 log "Starting container '${CONTAINER_NAME}'..."
 incus start "$CONTAINER_NAME"
 
@@ -1043,8 +1209,11 @@ for _ in $(seq 1 30); do
 done
 [[ "$NET_READY" == true ]] || err "Container '${CONTAINER_NAME}' did not get internet/DNS connectivity. If using firewalld on Fedora, ensure 'incusbr0' is in the trusted zone."
 
+enable_rpm_cache_in_container "$CONTAINER_NAME"
+
 log "Installing KDE Plasma Wayland, KRdp, PipeWire, Vulkan, and desktop essentials (this may take a few minutes)..."
-incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False \
+retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
+  incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False \
   plasma-desktop \
   plasma-workspace \
   kwin \
@@ -1098,9 +1267,10 @@ fi
 
 if [[ "$NVIDIA_ENABLED" == true ]]; then
   log "Installing NVIDIA EGL external platforms (egl-gbm, egl-wayland, egl-wayland2) and linking nvidia-drm GBM backend..."
+  retry_cmd "Install NVIDIA EGL external platforms" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y egl-gbm egl-wayland egl-wayland2
   incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
 set -euo pipefail
-dnf install -y egl-gbm egl-wayland egl-wayland2
 ldconfig
 mkdir -p /usr/lib64/gbm
 # Link against the unversioned SONAME (libnvidia-allocator.so.1) so host NVIDIA driver upgrades continue working
@@ -1121,7 +1291,8 @@ install_vscode "$CONTAINER_NAME"
 
 if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
   log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, Rust, uv, conda/mamba, and standard build tools)..."
-  incus exec "$CONTAINER_NAME" -- dnf install -y \
+  retry_cmd "Install dev and build tools" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y \
     openssh-clients \
     git \
     fastfetch \
@@ -1161,7 +1332,8 @@ fi
 
 if [[ "$INSTALL_DOCKER" == true ]]; then
   log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
-  incus exec "$CONTAINER_NAME" -- dnf install -y \
+  retry_cmd "Install isolated Docker engine" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y \
     moby-engine \
     docker-cli \
     docker-compose \
@@ -1173,15 +1345,19 @@ fi
 
 if [[ "$INSTALL_CUDA" == true ]]; then
   log "Installing NVIDIA CUDA toolkit inside container (selecting newest Fedora CUDA repo with cuda-toolkit)..."
-  incus exec "$CONTAINER_NAME" -- env FEDORA_VERSION="$FEDORA_VERSION" INSTALL_DOCKER="$INSTALL_DOCKER" NVIDIA_ENABLED="$NVIDIA_ENABLED" bash -s <<'REMOTE_EOF'
+  incus exec "$CONTAINER_NAME" -- env \
+    FEDORA_VERSION="$FEDORA_VERSION" \
+    DOWNLOAD_RETRIES="$DOWNLOAD_RETRIES" \
+    DOWNLOAD_RETRY_DELAY="$DOWNLOAD_RETRY_DELAY" \
+    bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
 ARCH="$(uname -m)"
 SELECTED_REPO_VER=""
 for ver in $(seq "$FEDORA_VERSION" -1 40); do
   REPO_URL="https://developer.download.nvidia.com/compute/cuda/repos/fedora${ver}/${ARCH}/cuda-fedora${ver}.repo"
-  if curl -fsI "$REPO_URL" >/dev/null 2>&1; then
-    curl -fsSL "$REPO_URL" -o /etc/yum.repos.d/cuda-fedora.repo
+  if curl -fsI --retry 3 --retry-delay 2 --connect-timeout 15 "$REPO_URL" >/dev/null 2>&1; then
+    curl -fsSL --retry "$DOWNLOAD_RETRIES" --retry-delay "$DOWNLOAD_RETRY_DELAY" --connect-timeout 15 "$REPO_URL" -o /etc/yum.repos.d/cuda-fedora.repo
     if dnf --disablerepo='*' --enablerepo="cuda-fedora${ver}-${ARCH}" list --available cuda-toolkit >/dev/null 2>&1; then
       SELECTED_REPO_VER="$ver"
       break
@@ -1196,11 +1372,15 @@ if [[ -z "$SELECTED_REPO_VER" ]]; then
 fi
 
 echo "Using NVIDIA CUDA repository: fedora${SELECTED_REPO_VER}/${ARCH}"
+REMOTE_EOF
 
-# Install cuda-toolkit (NOT the 'cuda' metapackage) so container CUDA libraries/nvcc do not
-# install host kernel nvidia-driver RPMs that conflict with Incus nvidia.runtime=true.
-dnf install -y gcc-c++ make cuda-toolkit
+  # Install cuda-toolkit (NOT the 'cuda' metapackage) so container CUDA libraries/nvcc do not
+  # install host kernel nvidia-driver RPMs that conflict with Incus nvidia.runtime=true.
+  retry_cmd "Install NVIDIA CUDA toolkit" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y gcc-c++ make cuda-toolkit
 
+  incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
 cat <<'EOF' > /etc/profile.d/cuda.sh
 export CUDA_HOME=/usr/local/cuda
 case ":$PATH:" in
@@ -1221,12 +1401,15 @@ fi
 # whenever Docker is enabled alongside NVIDIA GPU passthrough or CUDA.
 if [[ "$INSTALL_DOCKER" == true && ( "$NVIDIA_ENABLED" == true || "$INSTALL_CUDA" == true ) ]]; then
   log "Installing NVIDIA Container Toolkit for nested Docker GPU passthrough..."
+  retry_cmd "Download NVIDIA Container Toolkit repo" \
+    incus exec "$CONTAINER_NAME" -- curl -fsSL --connect-timeout 15 \
+      https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
+      -o /etc/yum.repos.d/nvidia-container-toolkit.repo
+  retry_cmd "Install NVIDIA Container Toolkit" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y nvidia-container-toolkit
   incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
-curl -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
-  -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-dnf install -y nvidia-container-toolkit
 nvidia-ctk runtime configure --runtime=docker
 
 # Unprivileged nested containers cannot modify device cgroups inside Docker
@@ -1238,6 +1421,8 @@ fi
 ldconfig
 REMOTE_EOF
 fi
+
+detach_rpm_cache "$CONTAINER_NAME"
 
 log "Creating user '${USERNAME}' and preparing home directories..."
 incus exec "$CONTAINER_NAME" -- env USERNAME="$USERNAME" INSTALL_DOCKER="$INSTALL_DOCKER" bash -s <<'REMOTE_EOF'
@@ -1571,6 +1756,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   VS Code        : ${INSTALL_VSCODE}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
   KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
+  RPM cache      : $( [[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled' )
 
 Connect examples:
   # SSH (key-based auth):

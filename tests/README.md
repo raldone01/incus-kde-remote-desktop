@@ -16,6 +16,9 @@ Tests whose host prerequisites are missing (Incus daemon, NVIDIA GPU / `nvidia-c
 
 ```bash
 ./tests/run-tests.sh
+
+# Speed up repeated test runs by caching downloaded Fedora RPMs locally in .rpm-cache/ (gitignored):
+./tests/run-tests.sh --rpm-cache
 ```
 
 Provisions a temporary Fedora Incus container (with SSH key, RDP/SSH host proxies, CPU/memory/storage limits, and `--egress-only`), runs all fast integration checks, and deletes the container automatically on exit.

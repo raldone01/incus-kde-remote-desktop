@@ -136,6 +136,8 @@ incus delete -f fedora-kde-rdp
 | `--workaround-incus-4543` | `WORKAROUND_INCUS_4543=true` | `false` | Work around [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) (dynamic `unix-char` devices for NVIDIA non-card nodes) |
 | `--workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true` | `false` | Build and install `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
+| `--rpm-cache` | `RPM_CACHE=true` | `false` | Opt-in local host cache for Fedora RPMs & DNF5 metadata (`<repo>/.rpm-cache/fedora-<ver>`, gitignored); attached during provisioning and detached afterward |
+| `--rpm-cache-dir <dir>` | `RPM_CACHE_DIR` | `<repo>/.rpm-cache` | Enable `--rpm-cache` using a custom host directory (per-release `fedora-<ver>` subdir is created inside) |
 | `--recreate` | — | — | Delete an existing container with the same name first |
 
 ## More Documentation

@@ -49,6 +49,11 @@ Internal architecture, verification commands, service management, and maintenanc
   - Adds `~/.cargo/bin` to `PATH` via `~/.config/environment.d/cargo.conf` and `/etc/profile.d/cargo.sh`.
 - **Visual Studio Code (`INSTALL_VSCODE=true`, opt-out via `--no-vscode`):**
   - Imports Microsoft's RPM signing key, configures `/etc/yum.repos.d/vscode.repo`, and installs the `code` package.
+- **Opt-in Local Fedora RPM Cache (`--rpm-cache` / `--rpm-cache-dir <dir>`):**
+  - Bind-mounts `<cache-dir>/fedora-<FEDORA_VERSION>` (default `<repo>/.rpm-cache/fedora-<ver>`, gitignored) into `/var/cache/libdnf5` with Incus `shift=true` before first boot, and writes a temporary `/etc/dnf/libdnf5.conf.d/99-rpm-cache.conf` enabling `keepcache=True` so all provisioning `dnf install` calls (KDE, VA-API, VS Code, dev tools, Docker, CUDA, etc.) populate and reuse the host cache.
+  - Once package installation finishes (or on script exit/failure via the `EXIT` trap), removes `99-rpm-cache.conf`, `chown`s cached files to the invoking host UID/GID so the cache can be removed without `sudo`, and hot-detaches the `rpm-cache` Incus disk device so finished containers have no lingering host mount.
+- **Download Resilience (`DOWNLOAD_RETRIES`, `DOWNLOAD_RETRY_DELAY`):**
+  - All network download steps (`incus init`, all `dnf install` calls, `rpm --import`, `curl`, and `git clone`) are wrapped in `retry_cmd` with exponential backoff (`DOWNLOAD_RETRIES=5`, initial `DOWNLOAD_RETRY_DELAY=5`s doubling up to 60s). Because DNF5 retains partially downloaded RPMs in `/var/cache/libdnf5`, retrying an interrupted `dnf install` resumes without re-downloading completed packages.
 - **Test Suite (`tests/`):**
   - `setup-fedora-kde-rdp.sh` is sourceable (`main "$@"` is guarded by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`), so unit tests directly `source` it to exercise `parse_args`, `validate_inputs`, `normalize_pci_addr`, `resolve_authorized_keys`, `resolve_gpu_specs`, and `resolve_vaapi_support`.
   - Run `./tests/run-tests.sh` (or `--unit-only`, `--integration-only --container <name>`).

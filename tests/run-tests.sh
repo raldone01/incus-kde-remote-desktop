@@ -23,6 +23,8 @@ Suite selection:
   --user <username>    Username inside existing container (default: kdeuser)
   --password <pass>    User password for --with-rdp-visual on an existing container
   --keep-container     Keep the ephemeral integration test container after run
+  --rpm-cache          Cache downloaded Fedora RPMs in <repo>/.rpm-cache during provisioning
+  --rpm-cache-dir <d>  Enable --rpm-cache using a custom host cache directory
 
 Slow / heavy tests (opt-in; skipped by default):
   --with-reboot        Enable container restart boot-persistence test
@@ -54,11 +56,11 @@ while [[ $# -gt 0 ]]; do
       RUN_UNIT=false
       shift
       ;;
-    --container|--user|--password)
+    --container|--user|--password|--rpm-cache-dir)
       INTEGRATION_ARGS+=("$1" "$2")
       shift 2
       ;;
-    --keep-container|--with-reboot|--with-rdp-visual|--with-docker-run|--all|\
+    --keep-container|--rpm-cache|--with-reboot|--with-rdp-visual|--with-docker-run|--all|\
     --skip-krdp|--skip-ssh|--skip-proxies|--skip-dev-tools|--skip-vscode|--skip-docker|--skip-gpu|--skip-limits)
       INTEGRATION_ARGS+=("$1")
       shift

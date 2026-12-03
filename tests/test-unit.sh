@@ -32,6 +32,8 @@ assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
 assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
 assert_contains "--help documents --egress-only" "$HELP_OUT" "--egress-only"
+assert_contains "--help documents --rpm-cache" "$HELP_OUT" "--rpm-cache"
+assert_contains "--help documents --rpm-cache-dir" "$HELP_OUT" "--rpm-cache-dir"
 
 section "PCI Address Normalization"
 
@@ -63,6 +65,29 @@ assert_eq "custom name, user, proxy ports, and repeatable flags" \
 assert_eq "resource limits and egress-only flags parse cleanly" \
   "4|8GiB|40GiB|true" \
   "$(run_sourced 'parse_args --cpu 4 --memory 8GiB --storage 40GiB --egress-only; printf "%s|%s|%s|%s" "$CPU_LIMIT" "$MEMORY_LIMIT" "$STORAGE_LIMIT" "$EGRESS_ONLY"')"
+
+assert_eq "rpm-cache defaults to disabled" \
+  "false||" \
+  "$(run_sourced 'parse_args; resolve_rpm_cache_dir; printf "%s|%s|%s" "$RPM_CACHE" "$RPM_CACHE_DIR" "$RESOLVED_RPM_CACHE_DIR"')"
+
+assert_eq "--rpm-cache resolves default gitignored cache path per Fedora version" \
+  "true|${REPO_ROOT}/.rpm-cache/fedora-45" \
+  "$(run_sourced 'parse_args --rpm-cache; resolve_rpm_cache_dir; printf "%s|%s" "$RPM_CACHE" "$RESOLVED_RPM_CACHE_DIR"')"
+
+assert_eq "--rpm-cache-dir enables cache and resolves custom path with Fedora version" \
+  "true|/tmp/custom-rpm-cache/fedora-44" \
+  "$(run_sourced 'parse_args --rpm-cache-dir /tmp/custom-rpm-cache/ --fedora-version 44; resolve_rpm_cache_dir; printf "%s|%s" "$RPM_CACHE" "$RESOLVED_RPM_CACHE_DIR"')"
+
+assert_eq "--rpm-cache-dir expands leading tilde" \
+  "${HOME}/my-rpm-cache/fedora-45" \
+  "$(run_sourced 'parse_args --rpm-cache-dir ~/my-rpm-cache; resolve_rpm_cache_dir; printf "%s" "$RESOLVED_RPM_CACHE_DIR"')"
+
+assert_fails "parse_args rejects missing argument value for --rpm-cache-dir" \
+  run_sourced 'parse_args --rpm-cache-dir'
+assert_fails "resolve_rpm_cache_dir rejects root directory '/'" \
+  run_sourced 'parse_args --rpm-cache-dir /; resolve_rpm_cache_dir'
+assert_fails "resolve_rpm_cache_dir rejects non-directory file path" \
+  run_sourced "parse_args --rpm-cache-dir '${SETUP_SCRIPT}'; resolve_rpm_cache_dir"
 
 assert_fails "parse_args rejects unknown option" \
   run_sourced 'parse_args --definitely-unknown-flag'
@@ -111,6 +136,49 @@ assert_fails "validate_inputs rejects percentage storage limit" \
   run_sourced 'parse_args --storage 50%; validate_inputs'
 assert_fails "validate_inputs rejects invalid storage limit" \
   run_sourced 'parse_args --storage lots; validate_inputs'
+assert_fails "validate_inputs rejects zero DOWNLOAD_RETRIES" \
+  run_sourced 'DOWNLOAD_RETRIES=0; validate_inputs'
+assert_fails "validate_inputs rejects non-numeric DOWNLOAD_RETRIES" \
+  run_sourced 'DOWNLOAD_RETRIES=five; validate_inputs'
+assert_fails "validate_inputs rejects negative DOWNLOAD_RETRY_DELAY" \
+  run_sourced 'DOWNLOAD_RETRY_DELAY=-1; validate_inputs'
+
+section "Download Retry & Backoff"
+
+assert_eq "retry_cmd defaults to 5 attempts and 5s initial delay" "5|5" \
+  "$(run_sourced 'printf "%s|%s" "$DOWNLOAD_RETRIES" "$DOWNLOAD_RETRY_DELAY"')"
+
+assert_eq "retry_cmd succeeds after transient failures" "3" \
+  "$(run_sourced '
+    DOWNLOAD_RETRIES=5
+    DOWNLOAD_RETRY_DELAY=0
+    TMP_CNT="$(mktemp)"
+    trap "rm -f \"$TMP_CNT\"" EXIT
+    echo 0 > "$TMP_CNT"
+    flaky() {
+      local n=$(( $(cat "$TMP_CNT") + 1 ))
+      echo "$n" > "$TMP_CNT"
+      (( n >= 3 ))
+    }
+    retry_cmd "flaky download" flaky 2>/dev/null
+    cat "$TMP_CNT"
+  ')"
+
+assert_eq "retry_cmd stops after max attempts and propagates exit code" "5|42" \
+  "$(run_sourced '
+    DOWNLOAD_RETRIES=5
+    DOWNLOAD_RETRY_DELAY=0
+    TMP_CNT="$(mktemp)"
+    trap "rm -f \"$TMP_CNT\"" EXIT
+    echo 0 > "$TMP_CNT"
+    always_fail() {
+      echo $(( $(cat "$TMP_CNT") + 1 )) > "$TMP_CNT"
+      return 42
+    }
+    rc=0
+    retry_cmd "broken download" always_fail 2>/dev/null || rc=$?
+    printf "%s|%s" "$(cat "$TMP_CNT")" "$rc"
+  ')"
 
 section "SSH Authorized Keys Resolution"
 
@@ -199,6 +267,10 @@ assert_contains "egress-only ACL blocks IPv4 RFC 1918 172.16.0.0/12" "$SCRIPT_TE
 assert_contains "egress-only ACL blocks IPv4 RFC 1918 192.168.0.0/16" "$SCRIPT_TEXT" "192.168.0.0/16"
 assert_contains "egress-only ACL blocks IPv6 ULA fc00::/7" "$SCRIPT_TEXT" "fc00::/7"
 assert_contains "egress-only ACL blocks IPv6 link-local fe80::/10" "$SCRIPT_TEXT" "fe80::/10"
+assert_contains "attach_rpm_cache function present" "$SCRIPT_TEXT" "attach_rpm_cache()"
+assert_contains "detach_rpm_cache function present" "$SCRIPT_TEXT" "detach_rpm_cache()"
+assert_contains "DNF5 keepcache enabled for RPM cache" "$SCRIPT_TEXT" "keepcache=True"
+assert_contains ".gitignore ignores .rpm-cache/" "$(cat "${REPO_ROOT}/.gitignore" 2>/dev/null || true)" ".rpm-cache/"
 
 section "Test Helpers"
 

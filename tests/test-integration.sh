@@ -14,6 +14,7 @@ TARGET_CONTAINER=""
 TARGET_USER="kdeuser"
 TARGET_PASSWORD=""
 KEEP_CONTAINER=false
+RPM_CACHE_USED=false
 PROVISION_EXTRA_ARGS=()
 
 # Slow tests are opt-in (pass --all or individual --with-* flags)
@@ -48,6 +49,16 @@ while [[ $# -gt 0 ]]; do
     --keep-container)
       KEEP_CONTAINER=true
       shift
+      ;;
+    --rpm-cache)
+      RPM_CACHE_USED=true
+      PROVISION_EXTRA_ARGS+=(--rpm-cache)
+      shift
+      ;;
+    --rpm-cache-dir)
+      RPM_CACHE_USED=true
+      PROVISION_EXTRA_ARGS+=(--rpm-cache-dir "$2")
+      shift 2
       ;;
     --with-reboot)
       WITH_REBOOT=true
@@ -190,6 +201,12 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   section "Provisioning Ephemeral Container (${TARGET_CONTAINER})"
   if USER_PASSWORD="$TEST_PASSWORD" "${PROVISION_CMD[@]}"; then
     pass "provision container '${TARGET_CONTAINER}'"
+    if [[ "$RPM_CACHE_USED" == true ]]; then
+      assert_not_contains "rpm-cache device detached after provisioning" \
+        "$(incus config device list "$TARGET_CONTAINER" 2>/dev/null || true)" "rpm-cache"
+      assert_succeeds "temporary DNF5 keepcache drop-in removed after provisioning" \
+        incus exec "$TARGET_CONTAINER" -- test ! -e /etc/dnf/libdnf5.conf.d/99-rpm-cache.conf
+    fi
   else
     fail "provision container '${TARGET_CONTAINER}'" "setup script exited non-zero"
     print_summary "Integration Tests"
