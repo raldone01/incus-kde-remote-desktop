@@ -38,6 +38,7 @@ Integration group opt-outs (speed up targeted runs):
   --skip-vscode        Skip VS Code checks
   --skip-docker        Skip isolated Docker checks
   --skip-gpu           Skip Vulkan, VA-API & NVIDIA/CUDA checks
+  --skip-limits        Skip CPU/memory/storage limits & egress-only ACL checks
 
   -h, --help           Show this help message
 EOF
@@ -58,7 +59,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --keep-container|--with-reboot|--with-rdp-visual|--with-docker-run|--all|\
-    --skip-krdp|--skip-ssh|--skip-proxies|--skip-dev-tools|--skip-vscode|--skip-docker|--skip-gpu)
+    --skip-krdp|--skip-ssh|--skip-proxies|--skip-dev-tools|--skip-vscode|--skip-docker|--skip-gpu|--skip-limits)
       INTEGRATION_ARGS+=("$1")
       shift
       ;;

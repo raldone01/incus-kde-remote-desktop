@@ -21,6 +21,11 @@ INSTALL_DEV_TOOLS="${INSTALL_DEV_TOOLS:-true}"
 INSTALL_VSCODE="${INSTALL_VSCODE:-true}"
 GPU_SPEC="${GPU_SPEC:-all}"
 VAAPI_SPEC="${VAAPI_SPEC:-auto}"
+CPU_LIMIT="${CPU_LIMIT:-}"
+MEMORY_LIMIT="${MEMORY_LIMIT:-}"
+STORAGE_LIMIT="${STORAGE_LIMIT:-}"
+EGRESS_ONLY="${EGRESS_ONLY:-false}"
+EGRESS_ONLY_ACL_NAME="${EGRESS_ONLY_ACL_NAME:-egress-public-only}"
 GPU_SPECS=()
 AUTHORIZED_KEY_INPUTS=()
 RESOLVED_AUTHORIZED_KEYS=()
@@ -56,6 +61,11 @@ Options:
       --proxy-rdp-host-port <p>   Optional host TCP port to proxy to container RDP (port 3389)
       --proxy-ssh-host-port <p>   Optional host TCP port to proxy to container SSH (port 22)
   -l, --listen-address <addr>     Host bind address for optional host proxies (default: ${LISTEN_ADDRESS})
+      --cpu <limit>               Incus CPU limit (e.g. 4, 0-3, 0,2-3; default: unlimited)
+      --memory <limit>            Incus memory limit (e.g. 8GiB, 4096MiB, 50%; default: unlimited)
+      --storage <size>            Incus root disk size quota (e.g. 40GiB, 100GB; default: unlimited)
+      --egress-only               Attach a host-enforced Incus Network ACL blocking container egress
+                                  to all private/non-public IPv4 & IPv6 ranges (public internet only)
       --gpu <spec>                GPU passthrough specification (repeatable; default: all):
                                     all            Pass through all physical host GPUs
                                     nvidia         Pass through all NVIDIA GPUs (enables nvidia.runtime)
@@ -89,6 +99,7 @@ Options:
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
   PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
+  CPU_LIMIT, MEMORY_LIMIT, STORAGE_LIMIT, EGRESS_ONLY, EGRESS_ONLY_ACL_NAME,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
   WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
   SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
@@ -624,6 +635,45 @@ REMOTE_EOF
 }
 # <<< END WORKAROUND: kpipewire-vulkan
 
+configure_egress_only_acl() {
+  local ct="$1"
+  local acl_name="$EGRESS_ONLY_ACL_NAME"
+  local -a private_cidrs=(
+    # IPv4 private, CGNAT, link-local / cloud metadata, and loopback
+    10.0.0.0/8
+    172.16.0.0/12
+    192.168.0.0/16
+    100.64.0.0/10
+    169.254.0.0/16
+    127.0.0.0/8
+    # IPv6 ULA, link-local, and loopback
+    fc00::/7
+    fe80::/10
+    ::1/128
+  )
+
+  log "Configuring host-enforced egress-only Incus Network ACL '${acl_name}' (blocking private IPv4/IPv6 ranges)..."
+  if ! incus network acl show "$acl_name" >/dev/null 2>&1; then
+    incus network acl create "$acl_name" \
+      --description "Block container egress to private/non-public IPv4 and IPv6 ranges (public internet only)"
+  fi
+
+  local existing_acl cidr
+  existing_acl="$(incus network acl show "$acl_name")"
+  for cidr in "${private_cidrs[@]}"; do
+    if ! grep -Fq "destination: ${cidr}" <<< "$existing_acl"; then
+      incus network acl rule add "$acl_name" egress action=reject destination="$cidr"
+    fi
+  done
+
+  # Attach ACL to eth0: reject private egress, allow public internet egress,
+  # and allow inbound connections (e.g., SSH/RDP from host) with stateful return traffic.
+  incus config device override "$ct" eth0 \
+    "security.acls=${acl_name}" \
+    security.acls.default.egress.action=allow \
+    security.acls.default.ingress.action=allow
+}
+
 install_vscode() {
   local ct="$1"
   if [[ "$INSTALL_VSCODE" != true ]]; then
@@ -690,6 +740,25 @@ parse_args() {
         [[ $# -ge 2 ]] || err "Missing value for $1"
         LISTEN_ADDRESS="$2"
         shift 2
+        ;;
+      --cpu)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        CPU_LIMIT="$2"
+        shift 2
+        ;;
+      --memory)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        MEMORY_LIMIT="$2"
+        shift 2
+        ;;
+      --storage)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        STORAGE_LIMIT="$2"
+        shift 2
+        ;;
+      --egress-only)
+        EGRESS_ONLY=true
+        shift
         ;;
       --gpu)
         [[ $# -ge 2 ]] || err "Missing value for $1"
@@ -790,6 +859,24 @@ validate_inputs() {
   [[ "$SCALE" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
     || err "Invalid scale factor '$SCALE'."
 
+  if [[ -n "$CPU_LIMIT" ]]; then
+    if [[ "$CPU_LIMIT" =~ ^[0-9]+$ ]]; then
+      (( CPU_LIMIT >= 1 )) || err "Invalid --cpu '$CPU_LIMIT'. Must be at least 1."
+    elif [[ ! "$CPU_LIMIT" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
+      err "Invalid --cpu '$CPU_LIMIT'. Use a positive integer (e.g. 4) or CPU pin list/range (e.g. 0-3, 0,2-3)."
+    fi
+  fi
+
+  if [[ -n "$MEMORY_LIMIT" ]]; then
+    [[ "$MEMORY_LIMIT" =~ ^([1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])|[1-9][0-9]?%|100%)$ ]] \
+      || err "Invalid --memory '$MEMORY_LIMIT'. Use a size with unit (e.g. 8GiB, 4096MiB) or percentage (e.g. 50%)."
+  fi
+
+  if [[ -n "$STORAGE_LIMIT" ]]; then
+    [[ "$STORAGE_LIMIT" =~ ^[1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])$ ]] \
+      || err "Invalid --storage '$STORAGE_LIMIT'. Use a size with unit (e.g. 40GiB, 100GB)."
+  fi
+
   # Parse resolution preset
   case "${RESOLUTION,,}" in
     hd|fhd|1080p)
@@ -876,6 +963,23 @@ fi
 
 log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
 incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
+
+# Apply optional Incus CPU, memory, and root disk storage limits before first boot
+if [[ -n "$CPU_LIMIT" ]]; then
+  log "Setting CPU limit (limits.cpu=${CPU_LIMIT})..."
+  incus config set "$CONTAINER_NAME" "limits.cpu=${CPU_LIMIT}"
+fi
+if [[ -n "$MEMORY_LIMIT" ]]; then
+  log "Setting memory limit (limits.memory=${MEMORY_LIMIT})..."
+  incus config set "$CONTAINER_NAME" "limits.memory=${MEMORY_LIMIT}"
+fi
+if [[ -n "$STORAGE_LIMIT" ]]; then
+  log "Setting root disk storage quota (root size=${STORAGE_LIMIT})..."
+  incus config device override "$CONTAINER_NAME" root "size=${STORAGE_LIMIT}"
+fi
+if [[ "$EGRESS_ONLY" == true ]]; then
+  configure_egress_only_acl "$CONTAINER_NAME"
+fi
 
 # Enable nesting and syscall interception for isolated Docker inside the container
 if [[ "$INSTALL_DOCKER" == true ]]; then
@@ -1457,6 +1561,8 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
   RDP service    : container:3389 (host proxy: ${RDP_PROXY_SUMMARY})
   SSH service    : container:22   (host proxy: ${SSH_PROXY_SUMMARY})
+  Resource limits: cpu=${CPU_LIMIT:-unlimited}, memory=${MEMORY_LIMIT:-unlimited}, storage=${STORAGE_LIMIT:-unlimited}
+  Network egress : $( [[ "$EGRESS_ONLY" == true ]] && printf 'public-only (ACL: %s)' "$EGRESS_ONLY_ACL_NAME" || printf 'unrestricted' )
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)

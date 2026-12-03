@@ -121,6 +121,10 @@ incus delete -f fedora-kde-rdp
 | `--proxy-rdp-host-port` | `PROXY_RDP_HOST_PORT` | *(none)* | Optional host TCP port proxied to container RDP (`3389`) via an Incus proxy device |
 | `--proxy-ssh-host-port` | `PROXY_SSH_HOST_PORT` | *(none)* | Optional host TCP port proxied to container SSH (`22`) via an Incus proxy device |
 | `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for optional host proxy devices |
+| `--cpu <limit>` | `CPU_LIMIT` | *(unlimited)* | Incus CPU limit (`limits.cpu`), e.g. `4`, `0-3`, or `0,2-3` |
+| `--memory <limit>` | `MEMORY_LIMIT` | *(unlimited)* | Incus memory limit (`limits.memory`), e.g. `8GiB`, `4096MiB`, or `50%` |
+| `--storage <size>` | `STORAGE_LIMIT` | *(unlimited)* | Incus root disk storage quota (`root size`), e.g. `40GiB` or `100GB` |
+| `--egress-only` | `EGRESS_ONLY=true` | `false` | Attach a host-enforced Incus Network ACL (`egress-public-only`) blocking egress to private/non-public IPv4 & IPv6 ranges while allowing public internet egress and inbound SSH/RDP |
 | `--gpu <spec>` | `GPU_SPEC` | `all` | Repeatable/comma-separated GPU passthrough: `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |
 | `--no-gpu` | — | — | Alias for `--gpu none` |
 | `--vaapi <spec>` | `VAAPI_SPEC` | `auto` | VA-API hardware video acceleration: `auto` (detect attached host accelerators), `/dev/dri/renderD<N>` (also pass through a specific render node), or `none` |

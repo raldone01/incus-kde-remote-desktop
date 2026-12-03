@@ -28,6 +28,10 @@ assert_contains "--help documents --proxy-rdp-host-port" "$HELP_OUT" "--proxy-rd
 assert_contains "--help documents --proxy-ssh-host-port" "$HELP_OUT" "--proxy-ssh-host-port"
 assert_contains "--help documents --no-dev-tools" "$HELP_OUT" "--no-dev-tools"
 assert_contains "--help documents --no-vscode" "$HELP_OUT" "--no-vscode"
+assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
+assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
+assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
+assert_contains "--help documents --egress-only" "$HELP_OUT" "--egress-only"
 
 section "PCI Address Normalization"
 
@@ -55,6 +59,10 @@ assert_eq "opt-out flags disable optional components" \
 assert_eq "custom name, user, proxy ports, and repeatable flags" \
   "devbox|alice|3389|2222|127.0.0.1|2|id:0 id:1" \
   "$(run_sourced 'parse_args -n devbox -u alice --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222 -l 127.0.0.1 -k k1 -k k2 --gpu id:0,id:1; printf "%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "${#AUTHORIZED_KEY_INPUTS[@]}" "${GPU_SPECS[*]}"')"
+
+assert_eq "resource limits and egress-only flags parse cleanly" \
+  "4|8GiB|40GiB|true" \
+  "$(run_sourced 'parse_args --cpu 4 --memory 8GiB --storage 40GiB --egress-only; printf "%s|%s|%s|%s" "$CPU_LIMIT" "$MEMORY_LIMIT" "$STORAGE_LIMIT" "$EGRESS_ONLY"')"
 
 assert_fails "parse_args rejects unknown option" \
   run_sourced 'parse_args --definitely-unknown-flag'
@@ -87,6 +95,22 @@ assert_fails "validate_inputs rejects out-of-range SSH proxy port" \
   run_sourced 'parse_args --proxy-ssh-host-port 0; validate_inputs'
 assert_fails "validate_inputs rejects identical RDP and SSH proxy ports" \
   run_sourced 'parse_args --proxy-rdp-host-port 3389 --proxy-ssh-host-port 3389; validate_inputs'
+assert_succeeds "validate_inputs accepts valid CPU, memory, and storage limits" \
+  run_sourced 'parse_args --cpu 4 --memory 8GiB --storage 40GiB; validate_inputs'
+assert_succeeds "validate_inputs accepts CPU pin range and percentage memory limit" \
+  run_sourced 'parse_args --cpu 0,2-3 --memory 50% --storage 100GB; validate_inputs'
+assert_fails "validate_inputs rejects zero CPU limit" \
+  run_sourced 'parse_args --cpu 0; validate_inputs'
+assert_fails "validate_inputs rejects invalid CPU limit" \
+  run_sourced 'parse_args --cpu four; validate_inputs'
+assert_fails "validate_inputs rejects invalid memory limit" \
+  run_sourced 'parse_args --memory 8X; validate_inputs'
+assert_fails "validate_inputs rejects out-of-range percentage memory limit" \
+  run_sourced 'parse_args --memory 150%; validate_inputs'
+assert_fails "validate_inputs rejects percentage storage limit" \
+  run_sourced 'parse_args --storage 50%; validate_inputs'
+assert_fails "validate_inputs rejects invalid storage limit" \
+  run_sourced 'parse_args --storage lots; validate_inputs'
 
 section "SSH Authorized Keys Resolution"
 
@@ -169,6 +193,12 @@ assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ct
 assert_contains "nvidia-container-runtime sets no-cgroups = true" "$SCRIPT_TEXT" "no-cgroups = true"
 assert_contains "kpipewire-vulkan workaround function present" "$SCRIPT_TEXT" "apply_kpipewire_vulkan_workaround()"
 assert_contains "kpipewire-vulkan workaround points to raldone01/kpipewire" "$SCRIPT_TEXT" "https://github.com/raldone01/kpipewire.git"
+assert_contains "configure_egress_only_acl function present" "$SCRIPT_TEXT" "configure_egress_only_acl()"
+assert_contains "egress-only ACL blocks IPv4 RFC 1918 10.0.0.0/8" "$SCRIPT_TEXT" "10.0.0.0/8"
+assert_contains "egress-only ACL blocks IPv4 RFC 1918 172.16.0.0/12" "$SCRIPT_TEXT" "172.16.0.0/12"
+assert_contains "egress-only ACL blocks IPv4 RFC 1918 192.168.0.0/16" "$SCRIPT_TEXT" "192.168.0.0/16"
+assert_contains "egress-only ACL blocks IPv6 ULA fc00::/7" "$SCRIPT_TEXT" "fc00::/7"
+assert_contains "egress-only ACL blocks IPv6 link-local fe80::/10" "$SCRIPT_TEXT" "fe80::/10"
 
 section "Test Helpers"
 
