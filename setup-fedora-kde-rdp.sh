@@ -18,6 +18,7 @@ PASSWORD_FILE_REL="${PASSWORD_FILE_REL:-.config/krdp/password.txt}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
 INSTALL_CUDA="${INSTALL_CUDA:-true}"
 GPU_SPEC="${GPU_SPEC:-all}"
+VAAPI_SPEC="${VAAPI_SPEC:-auto}"
 GPU_SPECS=()
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
@@ -49,6 +50,11 @@ Options:
                                   id:<N>         Pass through DRM card ID (e.g. id:0, id:1)
                                   none           Disable GPU passthrough
       --no-gpu                  Alias for --gpu none
+      --vaapi <spec>            VA-API hardware video acceleration setup (default: auto):
+                                  auto              Install VA-API drivers for detected host accelerators
+                                  /dev/dri/renderD* Also pass through a specific host render node for VA-API
+                                  none              Disable VA-API driver setup
+      --no-vaapi                Alias for --vaapi none
       --no-docker               Skip installing isolated Docker inside the container
       --no-cuda                 Skip installing NVIDIA CUDA toolkit inside the container
       --workaround-incus-4543   Work around lxc/incus#4543 by attaching unix-char devices for
@@ -60,8 +66,8 @@ Options:
 
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, RDP_PORT, LISTEN_ADDRESS,
-  FEDORA_VERSION, GPU_SPEC, INSTALL_DOCKER, INSTALL_CUDA, WORKAROUND_INCUS_4543,
-  USER_PASSWORD, RDP_PASSWORD (if unset, prompts interactively).
+  FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC, INSTALL_DOCKER, INSTALL_CUDA,
+  WORKAROUND_INCUS_4543, USER_PASSWORD, RDP_PASSWORD (if unset, prompts interactively).
 
 Examples:
   $(basename "$0") -n work-kde -u alice -r hd
@@ -98,9 +104,14 @@ normalize_pci_addr() {
   fi
 }
 
-is_nvidia_vendor_file() {
+read_vendor_id() {
   local vendor_file="$1"
-  [[ -r "$vendor_file" ]] && [[ "$(tr '[:upper:]' '[:lower:]' < "$vendor_file")" == "0x10de" ]]
+  [[ -r "$vendor_file" ]] || return 1
+  tr '[:upper:]' '[:lower:]' < "$vendor_file"
+}
+
+is_nvidia_vendor_file() {
+  [[ "$(read_vendor_id "$1" 2>/dev/null || true)" == "0x10de" ]]
 }
 
 list_host_nvidia_pcis() {
@@ -163,34 +174,41 @@ resolve_nvidia_pci() {
 }
 
 add_gpu_device() {
-  local args="$1" is_nv="${2:-false}"
+  local args="$1" is_nv="${2:-false}" vendor="${3:-}"
   RESOLVED_GPU_DEVICES+=("$args")
   if [[ "$is_nv" == true ]]; then
     NVIDIA_ENABLED=true
   fi
+  if [[ -n "$vendor" ]]; then
+    ATTACHED_GPU_VENDORS+=("$vendor")
+  fi
 }
 
 add_pci_gpu() {
-  local raw="$1" force_nv="${2:-false}" pci is_nv="$force_nv"
+  local raw="$1" force_nv="${2:-false}" pci is_nv="$force_nv" vendor=""
   pci="$(normalize_pci_addr "$raw")" || err "Invalid PCI address '${raw}'."
   [[ -d "/sys/bus/pci/devices/${pci}" ]] || err "PCI GPU device '${pci}' not found on host."
-  if is_nvidia_vendor_file "/sys/bus/pci/devices/${pci}/vendor"; then
+  vendor="$(read_vendor_id "/sys/bus/pci/devices/${pci}/vendor" 2>/dev/null || true)"
+  if [[ "$vendor" == "0x10de" ]]; then
     is_nv=true
   fi
-  add_gpu_device "gputype=physical pci=${pci} mode=0666" "$is_nv"
+  add_gpu_device "gputype=physical pci=${pci} mode=0666" "$is_nv" "$vendor"
 }
 
 add_drm_gpu() {
-  local drm_id="$1" is_nv=false
+  local drm_id="$1" is_nv=false vendor=""
   [[ "$drm_id" =~ ^[0-9]+$ ]] || err "Invalid DRM card ID '${drm_id}'."
-  if is_nvidia_vendor_file "/sys/class/drm/card${drm_id}/device/vendor"; then
+  vendor="$(read_vendor_id "/sys/class/drm/card${drm_id}/device/vendor" 2>/dev/null || true)"
+  if [[ "$vendor" == "0x10de" ]]; then
     is_nv=true
   fi
-  add_gpu_device "gputype=physical id=${drm_id} mode=0666" "$is_nv"
+  add_gpu_device "gputype=physical id=${drm_id} mode=0666" "$is_nv" "$vendor"
 }
 
 resolve_gpu_specs() {
   RESOLVED_GPU_DEVICES=()
+  ATTACHED_GPU_VENDORS=()
+  ATTACHED_ALL_GPUS=false
   NVIDIA_ENABLED=false
 
   local spec spec_lc nv_sel nv_pci
@@ -199,20 +217,24 @@ resolve_gpu_specs() {
     case "$spec_lc" in
       none)
         RESOLVED_GPU_DEVICES=()
+        ATTACHED_GPU_VENDORS=()
+        ATTACHED_ALL_GPUS=false
         NVIDIA_ENABLED=false
         ;;
       all)
         if host_has_nvidia_gpu; then
-          add_gpu_device "gputype=physical mode=0666" true
+          add_gpu_device "gputype=physical mode=0666" true "0x10de"
+          ATTACHED_ALL_GPUS=true
         elif [[ -d /dev/dri ]]; then
           add_gpu_device "gputype=physical mode=0666" false
+          ATTACHED_ALL_GPUS=true
         else
           warn "No host GPU (/dev/dri or NVIDIA) detected; skipping GPU passthrough."
         fi
         ;;
       nvidia)
         host_has_nvidia_gpu || err "No NVIDIA GPU detected on this host (--gpu nvidia)."
-        add_gpu_device "gputype=physical vendorid=10de mode=0666" true
+        add_gpu_device "gputype=physical vendorid=10de mode=0666" true "0x10de"
         ;;
       nvidia:*)
         nv_sel="${spec#*:}"
@@ -240,6 +262,136 @@ resolve_gpu_specs() {
         ;;
     esac
   done
+}
+
+render_node_has_vaapi_codec() {
+  local rn="$1"
+  command -v vainfo >/dev/null 2>&1 || return 1
+  vainfo --display drm --device "$rn" 2>/dev/null \
+    | grep -qE 'VAEntrypointEncSlice|VAEntrypointEncSliceLP|VAEntrypointVLD'
+}
+
+register_vaapi_vendor() {
+  local vendor="$1" rn="${2:-}"
+  case "$vendor" in
+    0x1002) VAAPI_AMD=true ;;
+    0x8086) VAAPI_INTEL=true ;;
+    0x10de) VAAPI_NVIDIA=true ;;
+    *)
+      if [[ -n "$rn" ]] && render_node_has_vaapi_codec "$rn"; then
+        VAAPI_OTHER=true
+      fi
+      ;;
+  esac
+}
+
+resolve_vaapi_support() {
+  VAAPI_ENABLED=false
+  VAAPI_AMD=false
+  VAAPI_INTEL=false
+  VAAPI_NVIDIA=false
+  VAAPI_OTHER=false
+  VAAPI_EXTRA_NODES=()
+  VAAPI_SUMMARY="none"
+
+  case "${VAAPI_SPEC,,}" in
+    none)
+      VAAPI_SUMMARY="disabled"
+      return 0
+      ;;
+    auto)
+      if [[ "$ATTACHED_ALL_GPUS" == true ]]; then
+        local rn vendor
+        for rn in /dev/dri/renderD*; do
+          [[ -c "$rn" ]] || continue
+          vendor="$(read_vendor_id "/sys/class/drm/$(basename "$rn")/device/vendor" 2>/dev/null || true)"
+          register_vaapi_vendor "$vendor" "$rn"
+        done
+      else
+        local vendor
+        for vendor in "${ATTACHED_GPU_VENDORS[@]}"; do
+          register_vaapi_vendor "$vendor"
+        done
+      fi
+      ;;
+    /dev/dri/renderd*)
+      [[ -c "$VAAPI_SPEC" ]] || err "VA-API render node '${VAAPI_SPEC}' not found on host."
+      if [[ "$ATTACHED_ALL_GPUS" != true ]]; then
+        VAAPI_EXTRA_NODES+=("$VAAPI_SPEC")
+      fi
+      local vendor
+      vendor="$(read_vendor_id "/sys/class/drm/$(basename "$VAAPI_SPEC")/device/vendor" 2>/dev/null || true)"
+      register_vaapi_vendor "$vendor" "$VAAPI_SPEC"
+      # User explicitly requested this render node for VA-API even if vainfo isn't installed on host
+      if [[ "$VAAPI_AMD" == false && "$VAAPI_INTEL" == false && "$VAAPI_NVIDIA" == false ]]; then
+        VAAPI_OTHER=true
+      fi
+      ;;
+    *)
+      err "Unsupported --vaapi value '${VAAPI_SPEC}'. Use auto, none, or /dev/dri/renderD<N>."
+      ;;
+  esac
+
+  local -a tags=()
+  [[ "$VAAPI_AMD" == true ]] && tags+=("amd")
+  [[ "$VAAPI_INTEL" == true ]] && tags+=("intel")
+  [[ "$VAAPI_NVIDIA" == true ]] && tags+=("nvidia-decode")
+  [[ "$VAAPI_OTHER" == true ]] && tags+=("generic")
+
+  if [[ ${#tags[@]} -gt 0 ]]; then
+    VAAPI_ENABLED=true
+    VAAPI_SUMMARY="$(IFS=,; printf '%s' "${tags[*]}")"
+  fi
+
+  # If only NVIDIA (decode-only VA-API) is attached while the host also has an Intel/AMD
+  # render node capable of h264_vaapi encoding, inform the user without altering their GPU selection.
+  if [[ "$VAAPI_NVIDIA" == true && "$VAAPI_AMD" == false && "$VAAPI_INTEL" == false ]]; then
+    local rn vendor
+    for rn in /dev/dri/renderD*; do
+      [[ -c "$rn" ]] || continue
+      vendor="$(read_vendor_id "/sys/class/drm/$(basename "$rn")/device/vendor" 2>/dev/null || true)"
+      if [[ "$vendor" == "0x1002" || "$vendor" == "0x8086" ]]; then
+        log "Note: NVIDIA VA-API is decode-only; host also has an Intel/AMD VA-API encoder at ${rn} (use --gpu all or --vaapi ${rn} to expose it)."
+        break
+      fi
+    done
+  fi
+}
+
+install_vaapi_drivers() {
+  local ct="$1"
+  if [[ "$VAAPI_ENABLED" != true ]]; then
+    log "No hardware VA-API video accelerator detected on attached host GPU(s); skipping VA-API driver setup."
+    return 0
+  fi
+
+  log "Installing VA-API support inside container (accelerators: ${VAAPI_SUMMARY})..."
+  incus exec "$ct" -- env \
+    FEDORA_VERSION="$FEDORA_VERSION" \
+    VAAPI_AMD="$VAAPI_AMD" \
+    VAAPI_INTEL="$VAAPI_INTEL" \
+    VAAPI_NVIDIA="$VAAPI_NVIDIA" \
+    bash -s <<'REMOTE_EOF'
+set -euo pipefail
+
+dnf install -y libva libva-utils
+
+if [[ "$VAAPI_AMD" == true ]]; then
+  dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm"
+  dnf install -y --allowerasing mesa-va-drivers-freeworld
+fi
+
+if [[ "$VAAPI_INTEL" == true ]]; then
+  dnf install -y libva-intel-media-driver
+  if dnf install -y "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm"; then
+    dnf install -y --allowerasing intel-media-driver || true
+  fi
+fi
+
+if [[ "$VAAPI_NVIDIA" == true ]]; then
+  dnf install -y libva-nvidia-driver
+fi
+REMOTE_EOF
 }
 
 prompt_password() {
@@ -391,6 +543,15 @@ while [[ $# -gt 0 ]]; do
       GPU_SPECS=("none")
       shift
       ;;
+    --vaapi)
+      [[ $# -ge 2 ]] || err "Missing value for $1"
+      VAAPI_SPEC="$2"
+      shift 2
+      ;;
+    --no-vaapi)
+      VAAPI_SPEC="none"
+      shift
+      ;;
     --no-docker)
       INSTALL_DOCKER=false
       shift
@@ -473,8 +634,9 @@ if ! incus info >/dev/null 2>&1; then
   err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
 fi
 
-# Resolve GPU specifications up-front before creating the container so invalid specs fail fast
+# Resolve GPU and VA-API specifications up-front so invalid specs fail fast
 resolve_gpu_specs
+resolve_vaapi_support
 
 if [[ "$NVIDIA_ENABLED" == true ]]; then
   if ! command -v nvidia-container-cli >/dev/null 2>&1; then
@@ -549,6 +711,19 @@ if [[ "$NVIDIA_ENABLED" == true ]]; then
     nvidia.runtime=true \
     nvidia.driver.capabilities=all
   attach_nvidia_graphics_manifests "$CONTAINER_NAME"
+fi
+
+# Attach any explicitly requested extra VA-API render node(s)
+if [[ ${#VAAPI_EXTRA_NODES[@]} -gt 0 ]]; then
+  va_idx=0
+  for va_node in "${VAAPI_EXTRA_NODES[@]}"; do
+    log "Attaching VA-API render node 'vaapi${va_idx}' (${va_node})..."
+    incus config device add "$CONTAINER_NAME" "vaapi${va_idx}" unix-char \
+      "source=${va_node}" \
+      "path=${va_node}" \
+      mode=0666
+    va_idx=$((va_idx + 1))
+  done
 fi
 
 # >>> BEGIN WORKAROUND: lxc/incus#4543
@@ -636,6 +811,8 @@ else
 fi
 REMOTE_EOF
 fi
+
+install_vaapi_drivers "$CONTAINER_NAME"
 
 if [[ "$INSTALL_DOCKER" == true ]]; then
   log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
@@ -743,6 +920,9 @@ incus exec "$CONTAINER_NAME" -- env \
   SCALE="$SCALE" \
   INSTALL_DOCKER="$INSTALL_DOCKER" \
   INSTALL_CUDA="$INSTALL_CUDA" \
+  VAAPI_AMD="$VAAPI_AMD" \
+  VAAPI_INTEL="$VAAPI_INTEL" \
+  VAAPI_NVIDIA="$VAAPI_NVIDIA" \
   bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
@@ -765,6 +945,13 @@ if [[ "$INSTALL_CUDA" == true ]]; then
   cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/cuda.conf"
 CUDA_HOME=/usr/local/cuda
 PATH=/usr/local/cuda/bin:${PATH}
+EOF
+fi
+
+# When only NVIDIA VA-API is present (no Intel/AMD VA-API encoder), point libva at nvidia_drv_video.so
+if [[ "$VAAPI_NVIDIA" == true && "$VAAPI_AMD" == false && "$VAAPI_INTEL" == false ]]; then
+  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/vaapi.conf"
+LIBVA_DRIVER_NAME=nvidia
 EOF
 fi
 
@@ -948,6 +1135,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
   RDP endpoint   : ${LISTEN_ADDRESS}:${RDP_PORT}
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
+  VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}

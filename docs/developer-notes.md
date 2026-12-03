@@ -25,6 +25,12 @@ Internal architecture, verification commands, service management, and maintenanc
     - Incus `nvidia.runtime=true` and `nvidia.driver.capabilities=all` are enabled before first boot.
     - Host NVIDIA JSON manifests (`/usr/share/vulkan/icd.d/nvidia_icd.json`, `/usr/share/vulkan/implicit_layer.d/nvidia_layers.json`, and `/usr/share/glvnd/egl_vendor.d/10_nvidia.json`) are bind-mounted read-only from the host.
     - Inside the container, `egl-gbm`, `egl-wayland`, and `egl-wayland2` are installed, and `/usr/lib64/gbm/nvidia-drm_gbm.so` is symlinked to the unversioned `libnvidia-allocator.so.1` SONAME so KWin uses NVIDIA EGL/GBM compositing (preventing DMA-BUF tiling/stride mismatches with Vulkan) and survives host NVIDIA driver updates.
+  - **VA-API hardware video acceleration (for KRdp `h264_vaapi` and media apps):**
+    - `resolve_vaapi_support()` inspects attached host GPU render nodes (plus any explicit `--vaapi /dev/dri/renderD<N>` node attached via `unix-char`) and only installs VA-API drivers when a hardware accelerator is available.
+    - **AMD (`0x1002`):** Enables RPM Fusion Free and installs `mesa-va-drivers-freeworld` (`/usr/lib64/dri-freeworld/radeonsi_drv_video.so`, which restores patent-encumbered H.264/HEVC VA-API encoding stripped from stock Fedora Mesa).
+    - **Intel (`0x8086`):** Installs Fedora's `libva-intel-media-driver` and RPM Fusion Nonfree's `intel-media-driver` (`/usr/lib64/dri-nonfree/iHD_drv_video.so`) for full QuickSync H.264/HEVC/AV1 VA-API encoding.
+    - **NVIDIA (`0x10de`):** Installs Fedora's `libva-nvidia-driver` (NVDEC VA-API decode; note NVIDIA VA-API is decode-only — KRdp `h264_vaapi` hardware encoding requires an Intel or AMD session render node). Sets `LIBVA_DRIVER_NAME=nvidia` in `~/.config/environment.d/vaapi.conf` only when no Intel/AMD VA-API accelerator is attached.
+    - **Other DRM nodes:** Probed with host `vainfo` (if installed) for `VAEntrypointEncSlice` / `VAEntrypointEncSliceLP` / `VAEntrypointVLD` before enabling.
   - CUDA installation probes NVIDIA's Fedora CUDA repositories stepping down from `$FEDORA_VERSION` to `40` and picks the newest release publishing `cuda-toolkit`. Only `cuda-toolkit` is installed — never the `cuda` / `nvidia-driver` metapackages — so host driver libraries injected by `nvidia.runtime=true` are never shadowed.
   - Environment wiring is placed in `/etc/profile.d/cuda.sh`, `/etc/ld.so.conf.d/cuda.conf`, and `~/.config/environment.d/cuda.conf`.
 - **Isolated Docker:**
@@ -37,6 +43,9 @@ Internal architecture, verification commands, service management, and maintenanc
 ```bash
 # Check hardware Vulkan passthrough
 incus exec <container> -- su - <username> -c 'vulkaninfo --summary'
+
+# Check VA-API profiles (look for VAProfileH264* with VAEntrypointEncSlice for KRdp h264_vaapi)
+incus exec <container> -- su - <username> -c 'vainfo --display drm --device /dev/dri/renderD128'
 
 # Check KWin active compositing renderer (from inside the user session)
 incus exec <container> -- su - <username> -c \
