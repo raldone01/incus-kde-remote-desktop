@@ -40,7 +40,7 @@ newgrp incus-admin
 ./setup-fedora-kde-rdp.sh -n work-kde -u alice -r hd -l 127.0.0.1
 ```
 
-The script will prompt you separately for the Linux user password and the RDP password. The RDP password is stored inside the container at `/home/<username>/.config/krdp/password.txt` (mode `0600`).
+The script will prompt you for the container user's password (used for both Linux login/`sudo` and RDP via KRdp PAM authentication — no plaintext password file is stored on disk).
 
 ### 3. Connect from another machine via SSH tunnel
 
@@ -56,18 +56,18 @@ Keep that terminal open while your RDP session is active.
 
 ### 4. Open your RDP client
 
-Connect to **`localhost:13389`** using the container `<username>` and the RDP password you set during setup:
+Connect to **`localhost:13389`** using the container `<username>` and password you set during setup:
 
 - **Remmina (Linux):** Protocol `RDP`, Server `localhost:13389`, enter username/password, and set Resolution to **Use client resolution** (enable dynamic resolution so the Plasma desktop resizes with the window).
 - **KRDC (KDE):** Connect to `rdp://localhost:13389` and enable dynamic resolution in session settings.
 - **FreeRDP (`xfreerdp`):**
   ```bash
-  xfreerdp /v:127.0.0.1:13389 /u:<username> /dynamic-resolution /cert:tofu
+  xfreerdp /v:127.0.0.1:13389 /u:<username> /from-stdin:force /dynamic-resolution /cert:tofu
 
   # If your local FreeRDP build lacks an OpenH264 decoder, add /gfx:progressive:
-  xfreerdp /v:127.0.0.1:13389 /u:<username> /dynamic-resolution /gfx:progressive /cert:tofu
+  xfreerdp /v:127.0.0.1:13389 /u:<username> /from-stdin:force /dynamic-resolution /gfx:progressive /cert:tofu
   ```
-- **Windows Remote Desktop (`mstsc`) / Windows App (macOS):** Connect to `localhost:13389` and accept the self-signed certificate on first login.
+- **Windows Remote Desktop (`mstsc`) / Windows App (macOS):** Connect to `localhost:13389` and accept the self-signed certificate on first login. Because KRdp PAM authentication uses TLS without NLA, Windows `mstsc` requires credentials to be entered/saved ahead of time before connecting.
 
 ### 5. Delete the container
 

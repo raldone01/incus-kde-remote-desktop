@@ -14,11 +14,12 @@ Internal architecture, verification commands, service management, and maintenanc
   - KRdp runs in standard XDG Desktop Portal mode (without `--plasma`) via Fedora's packaged `app-org.kde.krdpserver.service`, customized with a user drop-in at `~/.config/systemd/user/app-org.kde.krdpserver.service.d/headless.conf`.
   - Running under the `app-org.kde.krdpserver.service` unit name allows `xdg-desktop-portal` to derive `app_id = "org.kde.krdpserver"` from the process cgroup.
   - An `ExecStartPre` hook pre-authorizes `org.kde.krdpserver` in `org.freedesktop.impl.portal.PermissionStore` (`kde-authorized` / `remote-desktop` -> `yes`), bypassing the interactive portal consent dialog headlessly.
-  - `ExecStart` runs `~/.local/bin/start-krdp.sh`, which reads the RDP password from `/home/<username>/.config/krdp/password.txt` (mode `0600`) and execs `/usr/bin/krdpserver --mode SharedAccess` on `0.0.0.0:3389` with a persistent self-signed TLS certificate (`~/.config/krdp/tls.{crt,key}`).
+  - `~/.config/krdpserverrc` enables `SystemUserEnabled=true` (PAM host-user authentication), `ExclusiveMode=false` (`SharedAccess`), `ListenPort=3389`, and points to the persistent self-signed TLS certificate (`~/.config/krdp/tls.{crt,key}`). Fedora's packaged `ExecStart=/usr/bin/krdpserver` runs directly with no `--username`/`--password` flags on the command line and no KWallet dependency.
+  - The drop-in sets `NoNewPrivileges=false` so `pam_unix.so` can invoke the setuid-root `/usr/sbin/unix_chkpwd` helper to validate the user's password against `/etc/shadow`. Because PAM requires the plaintext password over the TLS tunnel, KRdp disables NLA (`FreeRDP_TlsSecurity=true`, `FreeRDP_NlaSecurity=false`); clients such as Windows `mstsc` must supply/save credentials ahead of time.
   - In portal mode with a single headless virtual output, `xdg-desktop-portal-kde` streams the output directly and provides `mapping_id` to `PortalSession` (so fractional scaling pointer mapping works with stock Fedora `krdp`), while `VideoStream` handles dynamic RDP window resizing (RDPEDISP / `DisplayControl`).
   - Host port exposure uses an Incus `proxy` device (`listen=tcp:<addr>:<port> connect=tcp:127.0.0.1:3389`).
 - **Passwords:**
-  - The Linux user password (`USER_PASSWORD`) and RDP password (`RDP_PASSWORD`) are prompted separately. The Linux password is applied via `chpasswd` from a temporary file that is immediately deleted; only the RDP password is persisted in `/home/<username>/.config/krdp/password.txt` (mode `0600`).
+  - A single user password (`USER_PASSWORD`) is prompted (or read from the environment), applied via `chpasswd` from a temporary file that is immediately deleted, and used for both Linux and RDP logins via PAM. No plaintext RDP password file is written to disk.
 - **GPU, Vulkan, EGL & CUDA:**
   - KWin 6's `--virtual` OpenGL/EGL compositor and hardware Vulkan require a DRM render node (`/dev/dri/renderD*`) and `libglvnd-gles`, `mesa-dri-drivers`, `mesa-vulkan-drivers`, and `vulkan-loader`.
   - When an NVIDIA GPU is selected (via `--gpu all` on an NVIDIA host, `--gpu nvidia`, `--gpu nvidia:<index|pci|uuid>`, or a PCI/DRM ID with vendor `0x10de`):
@@ -66,7 +67,13 @@ incus exec <container> -- su - <username> -c 'docker run --rm --gpus all nvidia/
 
 ## Managing the Password & Services
 
-The RDP password is stored inside the container at `/home/<username>/.config/krdp/password.txt` (mode `0600`). To change it later, edit that file and restart the KRdp user service:
+RDP authenticates directly against the container user's Linux password via PAM (`SystemUserEnabled=true` in `~/.config/krdpserverrc`). To change it later, use `passwd` inside the container (no service restart is required):
+
+```bash
+incus exec <container> -- passwd <username>
+```
+
+Restart the KRdp user service (e.g., after editing `~/.config/krdpserverrc`):
 
 ```bash
 incus exec <container> -- systemctl --user -M <username>@ restart app-org.kde.krdpserver.service

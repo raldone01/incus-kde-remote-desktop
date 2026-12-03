@@ -14,7 +14,6 @@ SCALE="${SCALE:-1}"
 RDP_PORT="${RDP_PORT:-3389}"
 LISTEN_ADDRESS="${LISTEN_ADDRESS:-0.0.0.0}"
 FEDORA_VERSION="${FEDORA_VERSION:-45}"
-PASSWORD_FILE_REL="${PASSWORD_FILE_REL:-.config/krdp/password.txt}"
 INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
 INSTALL_CUDA="${INSTALL_CUDA:-true}"
 GPU_SPEC="${GPU_SPEC:-all}"
@@ -67,7 +66,7 @@ Options:
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, RDP_PORT, LISTEN_ADDRESS,
   FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC, INSTALL_DOCKER, INSTALL_CUDA,
-  WORKAROUND_INCUS_4543, USER_PASSWORD, RDP_PASSWORD (if unset, prompts interactively).
+  WORKAROUND_INCUS_4543, USER_PASSWORD (if unset, prompts interactively).
 
 Examples:
   $(basename "$0") -n work-kde -u alice -r hd
@@ -661,25 +660,17 @@ if command -v ss >/dev/null 2>&1; then
   fi
 fi
 
-# Ask for Linux user password and RDP password separately unless provided via env
+# Ask for the container user password (used for both Linux and RDP via PAM) unless provided via env
 if [[ -z "${USER_PASSWORD:-}" ]]; then
-  prompt_password "Linux password" USER_PASSWORD
+  prompt_password "password" USER_PASSWORD
 fi
 
-if [[ -z "${RDP_PASSWORD:-}" ]]; then
-  prompt_password "RDP password" RDP_PASSWORD
-fi
-
-PASSWORD_FILE="/home/${USERNAME}/${PASSWORD_FILE_REL}"
-
-# Write passwords to restricted temp files on host so they never appear in process args
+# Write password to a restricted temp file on host so it never appears in process args
 TMP_USER_PASS_FILE="$(mktemp)"
-TMP_RDP_PASS_FILE="$(mktemp)"
-chmod 600 "$TMP_USER_PASS_FILE" "$TMP_RDP_PASS_FILE"
-trap 'rm -f "$TMP_USER_PASS_FILE" "$TMP_RDP_PASS_FILE"' EXIT
+chmod 600 "$TMP_USER_PASS_FILE"
+trap 'rm -f "$TMP_USER_PASS_FILE"' EXIT
 printf '%s\n' "$USER_PASSWORD" > "$TMP_USER_PASS_FILE"
-printf '%s\n' "$RDP_PASSWORD" > "$TMP_RDP_PASS_FILE"
-unset USER_PASSWORD RDP_PASSWORD
+unset USER_PASSWORD
 
 log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
 incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
@@ -900,21 +891,18 @@ done
 mkdir -p "/home/${USERNAME}/.config/krdp" \
          "/home/${USERNAME}/.config/environment.d" \
          "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d" \
-         "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d" \
-         "/home/${USERNAME}/.local/bin"
-chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
+         "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d"
+chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config"
 REMOTE_EOF
 
-log "Setting Linux password for '${USERNAME}' and storing RDP password at '${PASSWORD_FILE}'..."
+log "Setting password for '${USERNAME}'..."
 incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
-incus file push "$TMP_RDP_PASS_FILE" "${CONTAINER_NAME}${PASSWORD_FILE}" --mode=0600
-rm -f "$TMP_USER_PASS_FILE" "$TMP_RDP_PASS_FILE"
+rm -f "$TMP_USER_PASS_FILE"
 
-log "Configuring headless KDE Plasma Wayland, KRdp (portal mode), and Docker services..."
+log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), and Docker services..."
 incus exec "$CONTAINER_NAME" -- env \
   CONTAINER_NAME="$CONTAINER_NAME" \
   USERNAME="$USERNAME" \
-  PASSWORD_FILE="$PASSWORD_FILE" \
   WIDTH="$WIDTH" \
   HEIGHT="$HEIGHT" \
   SCALE="$SCALE" \
@@ -925,9 +913,6 @@ incus exec "$CONTAINER_NAME" -- env \
   VAAPI_NVIDIA="$VAAPI_NVIDIA" \
   bash -s <<'REMOTE_EOF'
 set -euo pipefail
-
-chown "${USERNAME}:${USERNAME}" "$PASSWORD_FILE"
-chmod 600 "$PASSWORD_FILE"
 
 # Set the container user's Linux password from the temporary file, then remove it
 USER_PASS="$(tr -d '\r\n' < /tmp/.setup-user-pass)"
@@ -1045,47 +1030,35 @@ RestartSec=3
 WantedBy=default.target
 EOF
 
-# Wrapper that reads the RDP password from the text file and launches krdpserver in portal mode
-cat <<EOF > "/home/${USERNAME}/.local/bin/start-krdp.sh"
-#!/usr/bin/env bash
-set -euo pipefail
-
-PASS_FILE='${PASSWORD_FILE}'
-if [[ ! -r "\$PASS_FILE" ]]; then
-  echo "RDP password file not readable: \$PASS_FILE" >&2
-  exit 1
-fi
-
-RDP_PASS="\$(tr -d '\r\n' < "\$PASS_FILE")"
-
-exec /usr/bin/krdpserver \\
-  --mode SharedAccess \\
-  --address 0.0.0.0 \\
-  --port 3389 \\
-  --certificate '/home/${USERNAME}/.config/krdp/tls.crt' \\
-  --certificate-key '/home/${USERNAME}/.config/krdp/tls.key' \\
-  --username '${USERNAME}' \\
-  --password "\$RDP_PASS"
+# Configure KRdp to authenticate the container user via PAM (SystemUserEnabled=true)
+# so no password is stored on disk or passed on the krdpserver command line.
+cat <<EOF > "/home/${USERNAME}/.config/krdpserverrc"
+[General]
+Autostart=true
+Certificate=/home/${USERNAME}/.config/krdp/tls.crt
+CertificateKey=/home/${USERNAME}/.config/krdp/tls.key
+ExclusiveMode=false
+ListenPort=3389
+SystemUserEnabled=true
 EOF
-chmod 700 "/home/${USERNAME}/.local/bin/start-krdp.sh"
 
 # Drop-in on Fedora's packaged app-org.kde.krdpserver.service so xdg-desktop-portal
 # derives app_id="org.kde.krdpserver" from the cgroup and bypasses the consent prompt
-# via PermissionStore pre-authorization.
-cat <<EOF > "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d/headless.conf"
+# via PermissionStore pre-authorization. NoNewPrivileges=false ensures pam_unix can
+# invoke setuid-root unix_chkpwd to verify the user's password against /etc/shadow.
+cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d/headless.conf"
 [Unit]
 After=plasma-workspace.target plasma-kwin_wayland.service plasma-xdg-desktop-portal-kde.service pipewire.service wireplumber.service
 PartOf=graphical-session.target
 
 [Service]
-ExecStartPre=/usr/bin/busctl --user call \\
-  org.freedesktop.impl.portal.PermissionStore \\
-  /org/freedesktop/impl/portal/PermissionStore \\
-  org.freedesktop.impl.portal.PermissionStore \\
-  SetPermission sbssas \\
+NoNewPrivileges=false
+ExecStartPre=/usr/bin/busctl --user call \
+  org.freedesktop.impl.portal.PermissionStore \
+  /org/freedesktop/impl/portal/PermissionStore \
+  org.freedesktop.impl.portal.PermissionStore \
+  SetPermission sbssas \
   kde-authorized true remote-desktop org.kde.krdpserver 1 yes
-ExecStart=
-ExecStart=/home/${USERNAME}/.local/bin/start-krdp.sh
 Restart=on-failure
 RestartSec=3
 EOF
@@ -1131,7 +1104,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
 ====================================================================
   Container name : ${CONTAINER_NAME}
   Username       : ${USERNAME}
-  Password file  : ${PASSWORD_FILE} (inside container, mode 0600)
+  Auth           : Linux user password via PAM (SystemUserEnabled=true; TLS, no NLA)
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
   RDP endpoint   : ${LISTEN_ADDRESS}:${RDP_PORT}
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
@@ -1141,15 +1114,17 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
 
 Connect examples:
-  # FreeRDP (with dynamic window resizing):
-  xfreerdp /v:127.0.0.1:${RDP_PORT} /u:${USERNAME} /dynamic-resolution /cert:tofu
+  # FreeRDP (prompts for password before connecting over TLS; dynamic window resizing):
+  xfreerdp /v:127.0.0.1:${RDP_PORT} /u:${USERNAME} /from-stdin:force /dynamic-resolution /cert:tofu
 
   # If your local FreeRDP build lacks an OpenH264 decoder, add /gfx:progressive:
-  xfreerdp /v:127.0.0.1:${RDP_PORT} /u:${USERNAME} /dynamic-resolution /gfx:progressive /cert:tofu
+  xfreerdp /v:127.0.0.1:${RDP_PORT} /u:${USERNAME} /from-stdin:force /dynamic-resolution /gfx:progressive /cert:tofu
 
-  # Remmina / KRDC / Windows Remote Desktop:
-  Connect to <host-ip>:${RDP_PORT} with username '${USERNAME}' and enable
-  dynamic resolution in your client for automatic window resizing.
+  # Remmina / KRDC / Windows Remote Desktop (mstsc):
+  Connect to <host-ip>:${RDP_PORT} with username '${USERNAME}' and your Linux user
+  password (enable dynamic resolution for automatic window resizing).
+  Note: PAM auth disables NLA, so Windows mstsc requires credentials to be entered/saved
+  ahead of time before connecting.
 
 Quick checks inside the container:
   incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'vulkaninfo --summary'
