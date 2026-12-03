@@ -775,6 +775,24 @@ for (const panel of panels()) {
 EOF
 chmod 644 /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/99-disable-floating-panels.js
 
+# Configure Dolphin to show hidden files by default across all folders
+mkdir -p "/home/${USERNAME}/.local/share/dolphin/view_properties/global"
+cat <<'EOF' > "/home/${USERNAME}/.config/dolphinrc"
+[General]
+GlobalViewProps=true
+Version=202
+ViewPropsTimestamp=2025,1,1,0,0,0
+EOF
+
+cat <<'EOF' > "/home/${USERNAME}/.local/share/dolphin/view_properties/global/.directory"
+[Dolphin]
+Timestamp=2026,1,1,0,0,0
+Version=4
+
+[Settings]
+HiddenFilesShown=true
+EOF
+
 # Configure KWin Wayland to run with a virtual framebuffer at the requested resolution
 cat <<EOF > "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf"
 [Service]
