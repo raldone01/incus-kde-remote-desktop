@@ -2,9 +2,10 @@
 set -euo pipefail
 
 # Setup a Fedora Incus container running a headless KDE Plasma Wayland session
-# exposed over RDP (port 3389 by default) via KRdp with dynamic window resizing,
-# isolated Docker, Vulkan GPU passthrough, optional NVIDIA GPU + CUDA support,
-# and removable workarounds for lxc/incus#4543 and KRdp fractional scaling.
+# exposed over RDP (port 3389 by default) via KRdp (XDG Desktop Portal mode)
+# with dynamic window resizing, isolated Docker, Vulkan/EGL GPU passthrough,
+# optional NVIDIA GPU + CUDA support, and a removable workaround switch for
+# https://github.com/lxc/incus/issues/4543.
 
 CONTAINER_NAME="${CONTAINER_NAME:-fedora-kde-rdp}"
 USERNAME="${USERNAME:-kdeuser}"
@@ -18,13 +19,9 @@ INSTALL_DOCKER="${INSTALL_DOCKER:-true}"
 INSTALL_CUDA="${INSTALL_CUDA:-true}"
 GPU_SPEC="${GPU_SPEC:-all}"
 GPU_SPECS=()
-KRDP_BIN="/usr/bin/krdpserver"
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 WORKAROUND_INCUS_4543="${WORKAROUND_INCUS_4543:-false}"
 # <<< END WORKAROUND: lxc/incus#4543
-# >>> BEGIN WORKAROUND: krdp-fractional-scaling (https://gist.github.com/oldregime/ea93872c269566ac6efda246db851b55)
-WORKAROUND_KRDP_FRACTIONAL_SCALING="${WORKAROUND_KRDP_FRACTIONAL_SCALING:-true}"
-# <<< END WORKAROUND: krdp-fractional-scaling
 RECREATE=false
 
 usage() {
@@ -33,7 +30,7 @@ Usage: $(basename "$0") [options]
 
 Create and configure a Fedora Incus container running a KDE Plasma Wayland
 desktop exposed over RDP (KRdp) with dynamic window resizing, isolated Docker,
-Vulkan GPU passthrough, and NVIDIA GPU + CUDA support.
+Vulkan/EGL GPU passthrough, and NVIDIA GPU + CUDA support.
 
 Options:
   -n, --name <name>             Incus container name (default: ${CONTAINER_NAME})
@@ -57,9 +54,6 @@ Options:
       --workaround-incus-4543   Work around lxc/incus#4543 by attaching unix-char devices for
                                 NVIDIA non-card nodes (nvidiactl, nvidia-uvm, ...) so Incus
                                 dynamically emits cgroup2 devices.allow across host reboots
-      --no-workaround-krdp-fractional-scaling
-                                Use stock Fedora krdp instead of building a locally patched copy
-                                with the fractional-scaling pointer-offset fix
       --fedora-version <ver>    Fedora image version from images: remote (default: ${FEDORA_VERSION})
       --recreate                Delete existing container with the same name first
   -h, --help                    Show this help message
@@ -67,7 +61,7 @@ Options:
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, RDP_PORT, LISTEN_ADDRESS,
   FEDORA_VERSION, GPU_SPEC, INSTALL_DOCKER, INSTALL_CUDA, WORKAROUND_INCUS_4543,
-  WORKAROUND_KRDP_FRACTIONAL_SCALING, RDP_PASSWORD (if unset, prompts interactively).
+  USER_PASSWORD, RDP_PASSWORD (if unset, prompts interactively).
 
 Examples:
   $(basename "$0") -n work-kde -u alice -r hd
@@ -248,6 +242,60 @@ resolve_gpu_specs() {
   done
 }
 
+prompt_password() {
+  local label="$1" out_var="$2" pass confirm
+  while true; do
+    read -r -s -p "Enter ${label} for user '${USERNAME}': " pass
+    printf '\n'
+    if [[ -z "$pass" ]]; then
+      warn "Password cannot be empty."
+      continue
+    fi
+    read -r -s -p "Confirm ${label}: " confirm
+    printf '\n'
+    if [[ "$pass" != "$confirm" ]]; then
+      warn "Passwords do not match. Please try again."
+      continue
+    fi
+    printf -v "$out_var" '%s' "$pass"
+    unset pass confirm
+    return 0
+  done
+}
+
+attach_host_file_if_exists() {
+  local ct="$1" dev_name="$2" container_path="$3"
+  shift 3
+  local candidate
+  for candidate in "$@"; do
+    if [[ -f "$candidate" ]]; then
+      log "Bind-mounting host '${candidate}' -> '${container_path}' (${dev_name})..."
+      incus config device add "$ct" "$dev_name" disk \
+        "source=${candidate}" \
+        "path=${container_path}" \
+        readonly=true
+      return 0
+    fi
+  done
+  warn "Host NVIDIA manifest not found for '${dev_name}' (checked: $*); skipping."
+}
+
+attach_nvidia_graphics_manifests() {
+  local ct="$1"
+  attach_host_file_if_exists "$ct" nvidia-vulkan-icd \
+    /usr/share/vulkan/icd.d/nvidia_icd.json \
+    /usr/share/vulkan/icd.d/nvidia_icd.json \
+    /etc/vulkan/icd.d/nvidia_icd.json
+  attach_host_file_if_exists "$ct" nvidia-vulkan-layers \
+    /usr/share/vulkan/implicit_layer.d/nvidia_layers.json \
+    /usr/share/vulkan/implicit_layer.d/nvidia_layers.json \
+    /etc/vulkan/implicit_layer.d/nvidia_layers.json
+  attach_host_file_if_exists "$ct" nvidia-egl-vendor \
+    /usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+    /usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+    /etc/glvnd/egl_vendor.d/10_nvidia.json
+}
+
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 # Remove this function (along with WORKAROUND_INCUS_4543 option/flag/call site)
 # once your host Incus includes the upstream fix for cgroup2 devices.allow rules
@@ -300,130 +348,6 @@ apply_incus_issue_4543_workaround() {
   done < <(printf '%s\n' "${!nv_nodes[@]}" | sort)
 }
 # <<< END WORKAROUND: lxc/incus#4543
-
-# >>> BEGIN WORKAROUND: krdp-fractional-scaling (https://gist.github.com/oldregime/ea93872c269566ac6efda246db851b55)
-# Remove this function (along with WORKAROUND_KRDP_FRACTIONAL_SCALING option/flags/call site)
-# once Fedora ships a KRdp release that sets d->mappingId in PlasmaScreencastV1Session::start()
-# including the createWorkspaceStream() branch (primary screen mapping).
-apply_krdp_fractional_scaling_workaround() {
-  local ct="$1"
-
-  log "Applying KRdp fractional scaling workaround (building patched local krdpserver in /usr/local)..."
-  incus exec "$ct" -- bash -s <<'REMOTE_EOF'
-set -euo pipefail
-
-KRDP_VER="$(rpm -q --qf '%{VERSION}' krdp)"
-echo "Installed Fedora krdp version: ${KRDP_VER}"
-
-# Install build tools and KRdp build dependencies from Fedora repos
-dnf install -y git cmake ninja-build gcc-c++ python3
-dnf builddep -y --enablerepo=fedora-source,updates-source krdp
-
-BUILD_DIR="/tmp/krdp-build"
-rm -rf "$BUILD_DIR"
-mkdir -p "$BUILD_DIR"
-
-if git clone --depth 1 --branch "v${KRDP_VER}" https://invent.kde.org/plasma/krdp.git "${BUILD_DIR}/src" 2>/dev/null; then
-  echo "Cloned krdp tag v${KRDP_VER}"
-else
-  echo "Tag v${KRDP_VER} not found; cloning Plasma/6.8 branch"
-  git clone --depth 1 --branch "Plasma/6.8" https://invent.kde.org/plasma/krdp.git "${BUILD_DIR}/src"
-fi
-
-python3 - "${BUILD_DIR}/src/src/PlasmaScreencastV1Session.cpp" <<'PYEOF'
-import pathlib, sys
-
-path = pathlib.Path(sys.argv[1])
-src = path.read_text()
-
-# 1. Ensure <QScreen> is included for qApp->primaryScreen()->name()
-if "#include <QScreen>" not in src:
-    assert "#include <QGuiApplication>" in src, "Expected #include <QGuiApplication>"
-    src = src.replace("#include <QGuiApplication>", "#include <QGuiApplication>\n#include <QScreen>", 1)
-
-# 2. Ensure Private has QString mappingId;
-if "QString mappingId;" not in src:
-    target = "    int eisCookie = 0;\n};"
-    assert target in src, "Expected eisCookie field in PlasmaScreencastV1Session::Private"
-    src = src.replace(
-        target,
-        "    int eisCookie = 0;\n"
-        "    // Name of the streamed output, KWin uses it to map absolute pointer positions\n"
-        "    QString mappingId;\n"
-        "};",
-        1,
-    )
-
-# 3. Ensure virtualMonitor() sets mappingId
-vm_call = "d->request.reset(d->m_screencasting.createVirtualMonitorStream(vm->name, vm->size, vm->dpr, Screencasting::Metadata));"
-assert vm_call in src, "Expected createVirtualMonitorStream call"
-if 'd->mappingId = "Virtual-"_L1 + vm->name;' not in src:
-    src = src.replace(
-        vm_call,
-        vm_call + '\n        d->mappingId = "Virtual-"_L1 + vm->name;',
-        1,
-    )
-
-# 4. Ensure activeStream() sets mappingId
-out_call = "d->request.reset(d->m_screencasting.createOutputStream(screen, Screencasting::Metadata));"
-assert out_call in src, "Expected createOutputStream call"
-if "d->mappingId = screen->name();" not in src:
-    src = src.replace(
-        out_call,
-        out_call + "\n        d->mappingId = screen->name();",
-        1,
-    )
-
-# 5. Apply gist workaround: set mappingId to primary screen in createWorkspaceStream()
-ws_call = "d->request.reset(d->m_screencasting.createWorkspaceStream(Screencasting::Metadata));"
-assert ws_call in src, "Expected createWorkspaceStream call"
-if "qApp->primaryScreen()" not in src:
-    src = src.replace(
-        ws_call,
-        ws_call
-        + "\n        if (auto primary = qApp->primaryScreen()) {\n"
-        + "            d->mappingId = primary->name();\n"
-        + "        }",
-        1,
-    )
-
-# 6. Pass d->mappingId into EiConnection::sendEvent()
-if "d->eiConnection->sendEvent(event, size(), {});" in src:
-    src = src.replace(
-        "d->eiConnection->sendEvent(event, size(), {});",
-        "d->eiConnection->sendEvent(event, size(), d->mappingId);",
-        1,
-    )
-
-assert "d->eiConnection->sendEvent(event, size(), d->mappingId);" in src, "sendEvent not patched"
-assert "qApp->primaryScreen()" in src, "primaryScreen mappingId not patched"
-
-path.write_text(src)
-print("Patched", path)
-PYEOF
-
-cmake -G Ninja \
-  -S "${BUILD_DIR}/src" \
-  -B "${BUILD_DIR}/build" \
-  -DCMAKE_INSTALL_PREFIX=/usr/local \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_TESTING=OFF \
-  -DBUILD_EXAMPLES=OFF
-
-cmake --build "${BUILD_DIR}/build" -j"$(nproc)"
-cmake --install "${BUILD_DIR}/build"
-
-cat <<'EOF' > /etc/ld.so.conf.d/krdp-local.conf
-/usr/local/lib64
-EOF
-ldconfig
-
-rm -rf "$BUILD_DIR"
-REMOTE_EOF
-
-  KRDP_BIN="/usr/local/bin/krdpserver"
-}
-# <<< END WORKAROUND: krdp-fractional-scaling
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -481,16 +405,6 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     # <<< END WORKAROUND: lxc/incus#4543
-    # >>> BEGIN WORKAROUND: krdp-fractional-scaling
-    --workaround-krdp-fractional-scaling)
-      WORKAROUND_KRDP_FRACTIONAL_SCALING=true
-      shift
-      ;;
-    --no-workaround-krdp-fractional-scaling)
-      WORKAROUND_KRDP_FRACTIONAL_SCALING=false
-      shift
-      ;;
-    # <<< END WORKAROUND: krdp-fractional-scaling
     --fedora-version)
       [[ $# -ge 2 ]] || err "Missing value for $1"
       FEDORA_VERSION="$2"
@@ -585,34 +499,25 @@ if command -v ss >/dev/null 2>&1; then
   fi
 fi
 
-# Ask for the RDP password interactively unless RDP_PASSWORD is provided via env
+# Ask for Linux user password and RDP password separately unless provided via env
+if [[ -z "${USER_PASSWORD:-}" ]]; then
+  prompt_password "Linux password" USER_PASSWORD
+fi
+
 if [[ -z "${RDP_PASSWORD:-}" ]]; then
-  while true; do
-    read -r -s -p "Enter RDP password for user '${USERNAME}': " RDP_PASSWORD
-    printf '\n'
-    if [[ -z "$RDP_PASSWORD" ]]; then
-      warn "Password cannot be empty."
-      continue
-    fi
-    read -r -s -p "Confirm RDP password: " RDP_PASSWORD_CONFIRM
-    printf '\n'
-    if [[ "$RDP_PASSWORD" != "$RDP_PASSWORD_CONFIRM" ]]; then
-      warn "Passwords do not match. Please try again."
-      continue
-    fi
-    unset RDP_PASSWORD_CONFIRM
-    break
-  done
+  prompt_password "RDP password" RDP_PASSWORD
 fi
 
 PASSWORD_FILE="/home/${USERNAME}/${PASSWORD_FILE_REL}"
 
-# Write password to a restricted temp file on host so it never appears in process args
-TMP_PASS_FILE="$(mktemp)"
-chmod 600 "$TMP_PASS_FILE"
-trap 'rm -f "$TMP_PASS_FILE"' EXIT
-printf '%s\n' "$RDP_PASSWORD" > "$TMP_PASS_FILE"
-unset RDP_PASSWORD
+# Write passwords to restricted temp files on host so they never appear in process args
+TMP_USER_PASS_FILE="$(mktemp)"
+TMP_RDP_PASS_FILE="$(mktemp)"
+chmod 600 "$TMP_USER_PASS_FILE" "$TMP_RDP_PASS_FILE"
+trap 'rm -f "$TMP_USER_PASS_FILE" "$TMP_RDP_PASS_FILE"' EXIT
+printf '%s\n' "$USER_PASSWORD" > "$TMP_USER_PASS_FILE"
+printf '%s\n' "$RDP_PASSWORD" > "$TMP_RDP_PASS_FILE"
+unset USER_PASSWORD RDP_PASSWORD
 
 log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
 incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
@@ -643,6 +548,7 @@ if [[ "$NVIDIA_ENABLED" == true ]]; then
   incus config set "$CONTAINER_NAME" \
     nvidia.runtime=true \
     nvidia.driver.capabilities=all
+  attach_nvidia_graphics_manifests "$CONTAINER_NAME"
 fi
 
 # >>> BEGIN WORKAROUND: lxc/incus#4543
@@ -671,6 +577,7 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   plasma-workspace \
   kwin \
   krdp \
+  xdg-desktop-portal \
   xdg-desktop-portal-kde \
   pipewire \
   wireplumber \
@@ -710,11 +617,25 @@ incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False 
   curl \
   ca-certificates
 
-# >>> BEGIN WORKAROUND: krdp-fractional-scaling
-if [[ "$WORKAROUND_KRDP_FRACTIONAL_SCALING" == true ]]; then
-  apply_krdp_fractional_scaling_workaround "$CONTAINER_NAME"
+if [[ "$NVIDIA_ENABLED" == true ]]; then
+  log "Installing NVIDIA EGL external platforms (egl-gbm, egl-wayland, egl-wayland2) and linking nvidia-drm GBM backend..."
+  incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+dnf install -y egl-gbm egl-wayland egl-wayland2
+ldconfig
+mkdir -p /usr/lib64/gbm
+# Link against the unversioned SONAME (libnvidia-allocator.so.1) so host NVIDIA driver upgrades continue working
+ALLOC_LIB="$(find /usr/lib64 /usr/lib -maxdepth 2 -name 'libnvidia-allocator.so.1' 2>/dev/null | head -n 1 || true)"
+if [[ -z "$ALLOC_LIB" ]]; then
+  ALLOC_LIB="$(ldconfig -p | awk '/libnvidia-allocator\.so\.1 / {print $NF; exit}')"
 fi
-# <<< END WORKAROUND: krdp-fractional-scaling
+if [[ -n "$ALLOC_LIB" ]]; then
+  ln -sf "$ALLOC_LIB" /usr/lib64/gbm/nvidia-drm_gbm.so
+else
+  echo "WARNING: libnvidia-allocator.so.1 not found inside container; skipping nvidia-drm_gbm.so symlink." >&2
+fi
+REMOTE_EOF
+fi
 
 if [[ "$INSTALL_DOCKER" == true ]]; then
   log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
@@ -802,15 +723,17 @@ done
 mkdir -p "/home/${USERNAME}/.config/krdp" \
          "/home/${USERNAME}/.config/environment.d" \
          "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d" \
+         "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d" \
          "/home/${USERNAME}/.local/bin"
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
 REMOTE_EOF
 
-log "Storing RDP password in container at '${PASSWORD_FILE}'..."
-incus file push "$TMP_PASS_FILE" "${CONTAINER_NAME}${PASSWORD_FILE}" --mode=0600
-rm -f "$TMP_PASS_FILE"
+log "Setting Linux password for '${USERNAME}' and storing RDP password at '${PASSWORD_FILE}'..."
+incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
+incus file push "$TMP_RDP_PASS_FILE" "${CONTAINER_NAME}${PASSWORD_FILE}" --mode=0600
+rm -f "$TMP_USER_PASS_FILE" "$TMP_RDP_PASS_FILE"
 
-log "Configuring headless KDE Plasma Wayland, KRdp, and Docker services..."
+log "Configuring headless KDE Plasma Wayland, KRdp (portal mode), and Docker services..."
 incus exec "$CONTAINER_NAME" -- env \
   CONTAINER_NAME="$CONTAINER_NAME" \
   USERNAME="$USERNAME" \
@@ -820,17 +743,17 @@ incus exec "$CONTAINER_NAME" -- env \
   SCALE="$SCALE" \
   INSTALL_DOCKER="$INSTALL_DOCKER" \
   INSTALL_CUDA="$INSTALL_CUDA" \
-  KRDP_BIN="$KRDP_BIN" \
   bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
 chown "${USERNAME}:${USERNAME}" "$PASSWORD_FILE"
 chmod 600 "$PASSWORD_FILE"
 
-# Also set the container user's Linux password to match so sudo/desktop auth works
-RDP_PASS="$(tr -d '\r\n' < "$PASSWORD_FILE")"
-printf '%s:%s\n' "$USERNAME" "$RDP_PASS" | chpasswd
-unset RDP_PASS
+# Set the container user's Linux password from the temporary file, then remove it
+USER_PASS="$(tr -d '\r\n' < /tmp/.setup-user-pass)"
+rm -f /tmp/.setup-user-pass
+printf '%s:%s\n' "$USERNAME" "$USER_PASS" | chpasswd
+unset USER_PASS
 
 # Enable isolated Docker daemon inside the container
 if [[ "$INSTALL_DOCKER" == true ]]; then
@@ -935,7 +858,7 @@ RestartSec=3
 WantedBy=default.target
 EOF
 
-# Wrapper that reads the RDP password from the text file and launches krdpserver
+# Wrapper that reads the RDP password from the text file and launches krdpserver in portal mode
 cat <<EOF > "/home/${USERNAME}/.local/bin/start-krdp.sh"
 #!/usr/bin/env bash
 set -euo pipefail
@@ -948,9 +871,7 @@ fi
 
 RDP_PASS="\$(tr -d '\r\n' < "\$PASS_FILE")"
 
-exec '${KRDP_BIN}' \\
-  --desktopfile org.kde.krdpserver \\
-  --plasma \\
+exec /usr/bin/krdpserver \\
   --mode SharedAccess \\
   --address 0.0.0.0 \\
   --port 3389 \\
@@ -961,21 +882,25 @@ exec '${KRDP_BIN}' \\
 EOF
 chmod 700 "/home/${USERNAME}/.local/bin/start-krdp.sh"
 
-# Systemd user service for KRdp bound to the Plasma Wayland graphical session
-cat <<EOF > "/home/${USERNAME}/.config/systemd/user/krdp-headless.service"
+# Drop-in on Fedora's packaged app-org.kde.krdpserver.service so xdg-desktop-portal
+# derives app_id="org.kde.krdpserver" from the cgroup and bypasses the consent prompt
+# via PermissionStore pre-authorization.
+cat <<EOF > "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d/headless.conf"
 [Unit]
-Description=KRdp Remote Desktop Server
-After=plasma-workspace.target plasma-kwin_wayland.service pipewire.service wireplumber.service
+After=plasma-workspace.target plasma-kwin_wayland.service plasma-xdg-desktop-portal-kde.service pipewire.service wireplumber.service
 PartOf=graphical-session.target
 
 [Service]
-Type=simple
+ExecStartPre=/usr/bin/busctl --user call \\
+  org.freedesktop.impl.portal.PermissionStore \\
+  /org/freedesktop/impl/portal/PermissionStore \\
+  org.freedesktop.impl.portal.PermissionStore \\
+  SetPermission sbssas \\
+  kde-authorized true remote-desktop org.kde.krdpserver 1 yes
+ExecStart=
 ExecStart=/home/${USERNAME}/.local/bin/start-krdp.sh
 Restart=on-failure
 RestartSec=3
-
-[Install]
-WantedBy=plasma-workspace.target
 EOF
 
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
@@ -992,7 +917,7 @@ done
 
 systemctl --user -M "${USERNAME}@" daemon-reload
 systemctl --user -M "${USERNAME}@" enable plasma-headless-session.service
-systemctl --user -M "${USERNAME}@" enable krdp-headless.service
+systemctl --user -M "${USERNAME}@" enable app-org.kde.krdpserver.service
 systemctl --user -M "${USERNAME}@" start plasma-headless-session.service
 REMOTE_EOF
 
@@ -1010,7 +935,7 @@ for _ in $(seq 1 30); do
   fi
   sleep 1
 done
-[[ "$RDP_READY" == true ]] || warn "KRdp server is not listening on port 3389 yet. Check logs with: incus exec ${CONTAINER_NAME} -- journalctl --user -M ${USERNAME}@ -u krdp-headless.service"
+[[ "$RDP_READY" == true ]] || warn "KRdp server is not listening on port 3389 yet. Check logs with: incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'journalctl --user -u app-org.kde.krdpserver.service'"
 
 cat <<EOF
 
@@ -1025,9 +950,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
-  KRdp binary    : ${KRDP_BIN}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543}
-  KRdp scale WA  : ${WORKAROUND_KRDP_FRACTIONAL_SCALING}
 
 Connect examples:
   # FreeRDP (with dynamic window resizing):
