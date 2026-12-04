@@ -1610,6 +1610,7 @@ retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
   vulkan-loader \
   vulkan-tools \
   glx-utils \
+  ffmpeg-free \
   plasma-systemsettings \
   kscreen \
   konsole \

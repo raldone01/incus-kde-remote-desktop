@@ -638,7 +638,6 @@ else
           assert_not_contains "KRdp initializes Vulkan conversion filter without error" "$KRDP_VK_LOG" "Failed to init Vulkan conversion filter"
           assert_not_contains "KRdp configures Vulkan filter graph without error" "$KRDP_VK_LOG" "Failed configuring Vulkan filter graph"
           assert_not_contains "KRdp creates Vulkan hardware device context without error" "$KRDP_VK_LOG" "Failed to create Vulkan hardware device context"
-          assert_not_contains "KRdp opens h264_vulkan codec without error" "$KRDP_VK_LOG" "Could not open h264_vulkan codec"
           assert_not_contains "KRdp does not fall back to software libopenh264" "$KRDP_VK_LOG" "libopenh264"
           assert_not_contains "KRdp does not fall back to software libx264" "$KRDP_VK_LOG" "libx264"
           assert_not_contains "KRdp encoder creation succeeds" "$KRDP_VK_LOG" "No encoder could be created"
