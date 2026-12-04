@@ -657,12 +657,12 @@ apply_incus_issue_4543_workaround() {
   # host node and dynamically generates the matching cgroup2 devices.allow rule,
   # while nvidia.runtime=true continues mounting the real /dev/nvidia* paths.
   local -A nv_nodes=(
-    [nvidiactl]="/dev/nvidiactl"
-    [nvidia - uvm]="/dev/nvidia-uvm"
-    [nvidia - uvm - tools]="/dev/nvidia-uvm-tools"
-    [nvidia - modeset]="/dev/nvidia-modeset"
-    [nvidia - cap1]="/dev/nvidia-caps/nvidia-cap1"
-    [nvidia - cap2]="/dev/nvidia-caps/nvidia-cap2"
+    ["nvidiactl"]="/dev/nvidiactl"
+    ["nvidia-uvm"]="/dev/nvidia-uvm"
+    ["nvidia-uvm-tools"]="/dev/nvidia-uvm-tools"
+    ["nvidia-modeset"]="/dev/nvidia-modeset"
+    ["nvidia-cap1"]="/dev/nvidia-caps/nvidia-cap1"
+    ["nvidia-cap2"]="/dev/nvidia-caps/nvidia-cap2"
   )
 
   # Also include any additional /dev/nvidia-caps/nvidia-cap* nodes currently on the host
