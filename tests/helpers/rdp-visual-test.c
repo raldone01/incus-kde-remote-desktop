@@ -86,7 +86,9 @@ typedef struct {
     int timeout_sec;
     const char *dump_dir;
     bool probe_h264;
-    double gfx_connected_at;
+    pcRdpgfxSurfaceCommand orig_surface_command;
+    uint32_t avc_frames;
+    uint64_t avc_bytes;
 
     TestStage stage;
     bool seen_initial_a;
@@ -246,6 +248,36 @@ static UINT on_disp_caps(DispClientContext *disp, UINT32 maxNumMonitors, UINT32 
     return CHANNEL_RC_OK;
 }
 
+static UINT on_surface_command(RdpgfxClientContext *context, const RDPGFX_SURFACE_COMMAND *cmd)
+{
+    rdpGdi *gdi = context ? (rdpGdi *)context->custom : NULL;
+    VisualTestContext *vctx = gdi ? (VisualTestContext *)gdi->context : NULL;
+
+    if (vctx && cmd && cmd->length > 0 &&
+        (cmd->codecId == RDPGFX_CODECID_AVC420 ||
+         cmd->codecId == RDPGFX_CODECID_AVC444 ||
+         cmd->codecId == RDPGFX_CODECID_AVC444v2)) {
+        vctx->avc_frames++;
+        vctx->avc_bytes += cmd->length;
+        if (vctx->avc_frames == 1) {
+            printf("[rdp-visual] Received first H.264/AVC GFX frame (codec=0x%04x, %u bytes, %ux%u)\n",
+                   cmd->codecId, cmd->length, cmd->width, cmd->height);
+            fflush(stdout);
+        }
+    }
+
+    if (vctx && vctx->orig_surface_command) {
+        UINT rc = vctx->orig_surface_command(context, cmd);
+        /* Hosts with Fedora's noopenh264 stub cannot decode H.264 client-side;
+         * in --probe-h264 mode we still verify real encoded AVC frames on the wire. */
+        if (vctx->probe_h264) {
+            return CHANNEL_RC_OK;
+        }
+        return rc;
+    }
+    return CHANNEL_RC_OK;
+}
+
 static void on_channel_connected(void *context, const ChannelConnectedEventArgs *e)
 {
     VisualTestContext *vctx = (VisualTestContext *)context;
@@ -259,6 +291,8 @@ static void on_channel_connected(void *context, const ChannelConnectedEventArgs 
         vctx->gfx = (RdpgfxClientContext *)e->pInterface;
         if (vctx->client.context.gdi && vctx->gfx) {
             gdi_graphics_pipeline_init(vctx->client.context.gdi, vctx->gfx);
+            vctx->orig_surface_command = vctx->gfx->SurfaceCommand;
+            vctx->gfx->SurfaceCommand = on_surface_command;
         }
     } else if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0) {
         vctx->disp = (DispClientContext *)e->pInterface;
@@ -479,7 +513,9 @@ int main(int argc, char **argv)
     vctx->timeout_sec = timeout_sec;
     vctx->dump_dir = dump_dir;
     vctx->probe_h264 = probe_h264;
-    vctx->gfx_connected_at = 0.0;
+    vctx->orig_surface_command = NULL;
+    vctx->avc_frames = 0;
+    vctx->avc_bytes = 0;
     vctx->stage = STAGE_INITIAL_CAPTURE;
 
     rdpSettings *settings = instance->context->settings;
@@ -563,12 +599,8 @@ int main(int argc, char **argv)
         }
 
         if (vctx->probe_h264) {
-            if (vctx->gfx) {
-                if (vctx->gfx_connected_at == 0.0) {
-                    vctx->gfx_connected_at = now_sec();
-                } else if (now_sec() - vctx->gfx_connected_at >= 8.0) {
-                    vctx->stage = STAGE_DONE;
-                }
+            if (vctx->avc_frames >= 1) {
+                vctx->stage = STAGE_DONE;
             }
             continue;
         }
@@ -587,10 +619,14 @@ int main(int argc, char **argv)
     int exit_code = (vctx->stage == STAGE_DONE) ? 0 : 1;
     if (exit_code == 0) {
         if (vctx->probe_h264) {
-            printf("[rdp-visual] SUCCESS: H.264 GFX probe session completed!\n");
+            printf("[rdp-visual] SUCCESS: received %u H.264/AVC GFX frames (%llu bytes)!\n",
+                   vctx->avc_frames, (unsigned long long)vctx->avc_bytes);
         } else {
             printf("[rdp-visual] SUCCESS: verified initial & resized 4-quadrant live painting!\n");
         }
+    } else if (vctx->probe_h264) {
+        fprintf(stderr, "[rdp-visual] FAILED: expected >= 1 H.264/AVC GFX frame, received %u\n",
+                vctx->avc_frames);
     }
 
     freerdp_disconnect(instance);
