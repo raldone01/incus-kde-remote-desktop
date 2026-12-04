@@ -159,20 +159,20 @@ retry_cmd() {
   while true; do
     rc=0
     "$@" || rc=$?
-    if (( rc == 0 )); then
+    if ((rc == 0)); then
       return 0
     fi
-    if (( attempt >= max_attempts )); then
+    if ((attempt >= max_attempts)); then
       warn "${desc} failed after ${max_attempts} attempt(s) (exit ${rc})."
       return "$rc"
     fi
     warn "${desc} failed (attempt ${attempt}/${max_attempts}, exit ${rc}); retrying in ${delay}s..."
-    if (( delay > 0 )); then
+    if ((delay > 0)); then
       sleep "$delay"
     fi
     attempt=$((attempt + 1))
     delay=$((delay * 2))
-    if (( delay > 60 )); then
+    if ((delay > 60)); then
       delay=60
     fi
   done
@@ -195,7 +195,7 @@ normalize_pci_addr() {
 read_vendor_id() {
   local vendor_file="$1"
   [[ -r "$vendor_file" ]] || return 1
-  tr '[:upper:]' '[:lower:]' < "$vendor_file"
+  tr '[:upper:]' '[:lower:]' <"$vendor_file"
 }
 
 is_nvidia_vendor_file() {
@@ -206,7 +206,7 @@ list_host_nvidia_pcis() {
   local dev
   for dev in /sys/bus/pci/devices/*; do
     [[ -r "${dev}/class" ]] || continue
-    if is_nvidia_vendor_file "${dev}/vendor" && [[ "$(tr '[:upper:]' '[:lower:]' < "${dev}/class")" == 0x03* ]]; then
+    if is_nvidia_vendor_file "${dev}/vendor" && [[ "$(tr '[:upper:]' '[:lower:]' <"${dev}/class")" == 0x03* ]]; then
       basename "$dev"
     fi
   done
@@ -239,8 +239,8 @@ resolve_nvidia_pci() {
   fi
 
   if [[ "$sel" == GPU-* || "$sel" == MIG-* ]]; then
-    pci="$(query_nvidia_smi_pci uuid "$sel")" \
-      || err "NVIDIA GPU UUID '${sel}' not found via nvidia-smi."
+    pci="$(query_nvidia_smi_pci uuid "$sel")" ||
+      err "NVIDIA GPU UUID '${sel}' not found via nvidia-smi."
     printf '%s\n' "$pci"
     return 0
   fi
@@ -252,8 +252,8 @@ resolve_nvidia_pci() {
     fi
     local -a nv_pcis=()
     mapfile -t nv_pcis < <(list_host_nvidia_pcis)
-    (( ${#nv_pcis[@]} > sel )) \
-      || err "NVIDIA GPU index '${sel}' not found on host (found ${#nv_pcis[@]} NVIDIA GPU(s))."
+    ((${#nv_pcis[@]} > sel)) ||
+      err "NVIDIA GPU index '${sel}' not found on host (found ${#nv_pcis[@]} NVIDIA GPU(s))."
     printf '%s\n' "${nv_pcis[$sel]}"
     return 0
   fi
@@ -273,7 +273,8 @@ add_gpu_device() {
 }
 
 add_pci_gpu() {
-  local raw="$1" force_nv="${2:-false}" pci is_nv="$force_nv" vendor=""
+  local raw="$1" force_nv="${2:-false}"
+  local pci is_nv="$force_nv" vendor=""
   pci="$(normalize_pci_addr "$raw")" || err "Invalid PCI address '${raw}'."
   [[ -d "/sys/bus/pci/devices/${pci}" ]] || err "PCI GPU device '${pci}' not found on host."
   vendor="$(read_vendor_id "/sys/bus/pci/devices/${pci}/vendor" 2>/dev/null || true)"
@@ -356,7 +357,7 @@ render_node_has_vaapi_codec() {
   local rn="$1"
   command -v vainfo >/dev/null 2>&1 || return 1
   grep -qE 'VAEntrypointEncSlice|VAEntrypointEncSliceLP|VAEntrypointVLD' \
-    <<< "$(vainfo --display drm --device "$rn" 2>/dev/null || true)"
+    <<<"$(vainfo --display drm --device "$rn" 2>/dev/null || true)"
 }
 
 register_vaapi_vendor() {
@@ -428,7 +429,10 @@ resolve_vaapi_support() {
 
   if [[ ${#tags[@]} -gt 0 ]]; then
     VAAPI_ENABLED=true
-    VAAPI_SUMMARY="$(IFS=,; printf '%s' "${tags[*]}")"
+    VAAPI_SUMMARY="$(
+      IFS=,
+      printf '%s' "${tags[*]}"
+    )"
   fi
 
   # If only NVIDIA (decode-only VA-API) is attached while the host also has an Intel/AMD
@@ -527,7 +531,7 @@ resolve_authorized_keys() {
     while IFS= read -r env_line; do
       [[ -z "${env_line//[[:space:]]/}" ]] && continue
       inputs+=("$env_line")
-    done <<< "$SSH_AUTHORIZED_KEYS"
+    done <<<"$SSH_AUTHORIZED_KEYS"
   fi
   if [[ ${#AUTHORIZED_KEY_INPUTS[@]} -gt 0 ]]; then
     inputs+=("${AUTHORIZED_KEY_INPUTS[@]}")
@@ -535,7 +539,7 @@ resolve_authorized_keys() {
 
   local item file_line before_count
   for item in "${inputs[@]}"; do
-    if [[ "$item" == "~/"* ]]; then
+    if [[ "$item" == \~/* ]]; then
       item="${HOME}/${item#\~/}"
     fi
     if [[ -f "$item" ]]; then
@@ -543,11 +547,11 @@ resolve_authorized_keys() {
       before_count=${#RESOLVED_AUTHORIZED_KEYS[@]}
       while IFS= read -r file_line || [[ -n "$file_line" ]]; do
         add_authorized_key_line "$file_line"
-      done < "$item"
-      if (( ${#RESOLVED_AUTHORIZED_KEYS[@]} == before_count )); then
+      done <"$item"
+      if ((${#RESOLVED_AUTHORIZED_KEYS[@]} == before_count)); then
         warn "No SSH public keys found in '${item}'."
       fi
-    elif [[ "$item" != *" "* && ( "$item" == */* || "$item" == *.pub || "$item" == "~"* ) ]]; then
+    elif [[ "$item" != *" "* && ("$item" == */* || "$item" == *.pub || "$item" == "~"*) ]]; then
       err "Authorized key file not found: '${item}'"
     else
       add_authorized_key_line "$item"
@@ -595,9 +599,9 @@ get_host_incus_version() {
   command -v incus >/dev/null 2>&1 || return 1
   local out ver=""
   out="$(incus version 2>/dev/null || true)"
-  ver="$(awk -F': *' '/^Server version:/ {print $2; exit}' <<< "$out")"
+  ver="$(awk -F': *' '/^Server version:/ {print $2; exit}' <<<"$out")"
   if [[ -z "$ver" ]]; then
-    ver="$(awk -F': *' '/^Client version:/ {print $2; exit}' <<< "$out")"
+    ver="$(awk -F': *' '/^Client version:/ {print $2; exit}' <<<"$out")"
   fi
   if [[ -z "$ver" ]]; then
     ver="$(incus --version 2>/dev/null | head -n 1 || true)"
@@ -619,7 +623,7 @@ incus_version_affected_by_4543() {
     return 1
   fi
   # Affected range: >= 7.7.0 and < 7.8 (i.e. 7.7 / 7.7.x)
-  (( 10#$major == 7 && 10#$minor == 7 ))
+  ((10#$major == 7 && 10#$minor == 7))
 }
 
 apply_incus_issue_4543_workaround() {
@@ -654,11 +658,11 @@ apply_incus_issue_4543_workaround() {
   # while nvidia.runtime=true continues mounting the real /dev/nvidia* paths.
   local -A nv_nodes=(
     [nvidiactl]="/dev/nvidiactl"
-    [nvidia-uvm]="/dev/nvidia-uvm"
-    [nvidia-uvm-tools]="/dev/nvidia-uvm-tools"
-    [nvidia-modeset]="/dev/nvidia-modeset"
-    [nvidia-cap1]="/dev/nvidia-caps/nvidia-cap1"
-    [nvidia-cap2]="/dev/nvidia-caps/nvidia-cap2"
+    [nvidia - uvm]="/dev/nvidia-uvm"
+    [nvidia - uvm - tools]="/dev/nvidia-uvm-tools"
+    [nvidia - modeset]="/dev/nvidia-modeset"
+    [nvidia - cap1]="/dev/nvidia-caps/nvidia-cap1"
+    [nvidia - cap2]="/dev/nvidia-caps/nvidia-cap2"
   )
 
   # Also include any additional /dev/nvidia-caps/nvidia-cap* nodes currently on the host
@@ -701,15 +705,15 @@ apply_kpipewire_vulkan_workaround() {
   log "Workaround kpipewire-vulkan: building and installing kpipewire (${KPIPEWIRE_VULKAN_BRANCH}) into /usr/local/lib64..."
   retry_cmd "Install kpipewire-vulkan build dependencies" \
     incus exec "$ct" -- dnf install -y \
-      git cmake ninja-build gcc-c++ pkgconf-pkg-config \
-      extra-cmake-modules \
-      qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
-      kf6-ki18n-devel kf6-kcoreaddons-devel \
-      pipewire-devel libepoxy-devel libdrm-devel libva-devel \
-      mesa-libEGL-devel mesa-libgbm-devel \
-      vulkan-headers vulkan-loader-devel \
-      libavcodec-free-devel libavutil-free-devel libavformat-free-devel \
-      libavfilter-free-devel libswscale-free-devel
+    git cmake ninja-build gcc-c++ pkgconf-pkg-config \
+    extra-cmake-modules \
+    qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
+    kf6-ki18n-devel kf6-kcoreaddons-devel \
+    pipewire-devel libepoxy-devel libdrm-devel libva-devel \
+    mesa-libEGL-devel mesa-libgbm-devel \
+    vulkan-headers vulkan-loader-devel \
+    libavcodec-free-devel libavutil-free-devel libavformat-free-devel \
+    libavfilter-free-devel libswscale-free-devel
 
   incus exec "$ct" -- env \
     KPIPEWIRE_VULKAN_REPO="$KPIPEWIRE_VULKAN_REPO" \
@@ -782,7 +786,7 @@ configure_egress_only_acl() {
   local existing_acl cidr
   existing_acl="$(incus network acl show "$acl_name")"
   for cidr in "${private_cidrs[@]}"; do
-    if ! grep -Fq "destination: ${cidr}" <<< "$existing_acl"; then
+    if ! grep -Fq "destination: ${cidr}" <<<"$existing_acl"; then
       incus network acl rule add "$acl_name" egress action=reject destination="$cidr"
     fi
   done
@@ -804,7 +808,7 @@ resolve_rpm_cache_dir() {
   local base="${RPM_CACHE_DIR:-${SETUP_SCRIPT_DIR}/.rpm-cache}"
   if [[ "$base" == "~" ]]; then
     base="${HOME}"
-  elif [[ "$base" == "~/"* ]]; then
+  elif [[ "$base" == \~/* ]]; then
     base="${HOME}/${base#\~/}"
   fi
 
@@ -820,8 +824,8 @@ resolve_rpm_cache_dir() {
   [[ ! -e "$base" || -d "$base" ]] || err "RPM cache path exists and is not a directory: '${base}'"
 
   RESOLVED_RPM_CACHE_DIR="${base}/fedora-${FEDORA_VERSION}"
-  [[ ! -e "$RESOLVED_RPM_CACHE_DIR" || -d "$RESOLVED_RPM_CACHE_DIR" ]] \
-    || err "RPM cache subdirectory exists and is not a directory: '${RESOLVED_RPM_CACHE_DIR}'"
+  [[ ! -e "$RESOLVED_RPM_CACHE_DIR" || -d "$RESOLVED_RPM_CACHE_DIR" ]] ||
+    err "RPM cache subdirectory exists and is not a directory: '${RESOLVED_RPM_CACHE_DIR}'"
 }
 
 attach_rpm_cache() {
@@ -913,17 +917,17 @@ install_antigravity_app() {
   log "Installing Google Antigravity App (/opt/antigravity + desktop launcher) inside container..."
   retry_cmd "Install Antigravity runtime dependencies" \
     incus exec "$ct" -- dnf install -y \
-      gtk3 \
-      nss \
-      alsa-lib \
-      libXScrnSaver \
-      libXtst \
-      at-spi2-atk \
-      cups-libs \
-      mesa-libgbm \
-      libnotify \
-      xdg-utils \
-      libsecret
+    gtk3 \
+    nss \
+    alsa-lib \
+    libXScrnSaver \
+    libXtst \
+    at-spi2-atk \
+    cups-libs \
+    mesa-libgbm \
+    libnotify \
+    xdg-utils \
+    libsecret
 
   local install_script
   read -r -d '' install_script <<'REMOTE_EOF' || true
@@ -994,6 +998,7 @@ install_antigravity_cli() {
   fi
 
   log "Installing Google Antigravity CLI (agy) for '${user}'..."
+  # shellcheck disable=SC2016
   local cli_script='set -euo pipefail; tmp="$(mktemp)"; trap '\''rm -f "$tmp"'\'' EXIT; curl -fsSL https://antigravity.google/cli/install.sh -o "$tmp"; bash "$tmp"'
   retry_cmd "Install Google Antigravity CLI (agy)" \
     incus exec "$ct" -- su - "$user" -c "$cli_script"
@@ -1002,27 +1007,27 @@ install_antigravity_cli() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -n|--name)
+      -n | --name)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         CONTAINER_NAME="$2"
         shift 2
         ;;
-      -u|--user)
+      -u | --user)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         USERNAME="$2"
         shift 2
         ;;
-      -k|--authorized-key)
+      -k | --authorized-key)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         AUTHORIZED_KEY_INPUTS+=("$2")
         shift 2
         ;;
-      -r|--resolution)
+      -r | --resolution)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         RESOLUTION="$2"
         shift 2
         ;;
-      -s|--scale)
+      -s | --scale)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         SCALE="$2"
         shift 2
@@ -1037,7 +1042,7 @@ parse_args() {
         PROXY_SSH_HOST_PORT="$2"
         shift 2
         ;;
-      -l|--listen-address)
+      -l | --listen-address)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         LISTEN_ADDRESS="$2"
         shift 2
@@ -1067,7 +1072,7 @@ parse_args() {
         ;;
       --gpu)
         [[ $# -ge 2 ]] || err "Missing value for $1"
-        IFS=',' read -r -a _split_specs <<< "$2"
+        IFS=',' read -r -a _split_specs <<<"$2"
         GPU_SPECS+=("${_split_specs[@]}")
         shift 2
         ;;
@@ -1176,7 +1181,7 @@ parse_args() {
         PRINT_COMMAND=true
         shift
         ;;
-      -h|--help)
+      -h | --help)
         usage
         exit 0
         ;;
@@ -1188,68 +1193,70 @@ parse_args() {
 
   # Default GPU spec from env if no --gpu flag was passed
   if [[ ${#GPU_SPECS[@]} -eq 0 ]]; then
-    IFS=',' read -r -a GPU_SPECS <<< "$GPU_SPEC"
+    IFS=',' read -r -a GPU_SPECS <<<"$GPU_SPEC"
   fi
 }
 
 validate_inputs() {
-  [[ "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] \
-    || err "Invalid container name '$CONTAINER_NAME'. Use letters, digits, and hyphens."
+  [[ "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] ||
+    err "Invalid container name '$CONTAINER_NAME'. Use letters, digits, and hyphens."
 
-  [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
-    || err "Invalid username '$USERNAME'. Use lowercase letters, digits, underscores, or hyphens."
+  [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] ||
+    err "Invalid username '$USERNAME'. Use lowercase letters, digits, underscores, or hyphens."
 
-  [[ "$USERNAME" != "root" ]] \
-    || err "Username must be a non-root user."
+  [[ "$USERNAME" != "root" ]] ||
+    err "Username must be a non-root user."
 
   if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
-    [[ "$PROXY_RDP_HOST_PORT" =~ ^[0-9]+$ ]] && (( PROXY_RDP_HOST_PORT >= 1 && PROXY_RDP_HOST_PORT <= 65535 )) \
-      || err "Invalid --proxy-rdp-host-port '$PROXY_RDP_HOST_PORT'."
+    if ! [[ "$PROXY_RDP_HOST_PORT" =~ ^[0-9]+$ ]] || ((PROXY_RDP_HOST_PORT < 1 || PROXY_RDP_HOST_PORT > 65535)); then
+      err "Invalid --proxy-rdp-host-port '$PROXY_RDP_HOST_PORT'."
+    fi
   fi
 
   if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
-    [[ "$PROXY_SSH_HOST_PORT" =~ ^[0-9]+$ ]] && (( PROXY_SSH_HOST_PORT >= 1 && PROXY_SSH_HOST_PORT <= 65535 )) \
-      || err "Invalid --proxy-ssh-host-port '$PROXY_SSH_HOST_PORT'."
+    if ! [[ "$PROXY_SSH_HOST_PORT" =~ ^[0-9]+$ ]] || ((PROXY_SSH_HOST_PORT < 1 || PROXY_SSH_HOST_PORT > 65535)); then
+      err "Invalid --proxy-ssh-host-port '$PROXY_SSH_HOST_PORT'."
+    fi
   fi
 
   if [[ -n "$PROXY_RDP_HOST_PORT" && -n "$PROXY_SSH_HOST_PORT" && "$PROXY_RDP_HOST_PORT" == "$PROXY_SSH_HOST_PORT" ]]; then
     err "--proxy-rdp-host-port and --proxy-ssh-host-port must be different ports (both set to '${PROXY_RDP_HOST_PORT}')."
   fi
 
-  [[ "$SCALE" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
-    || err "Invalid scale factor '$SCALE'."
+  [[ "$SCALE" =~ ^[0-9]+(\.[0-9]+)?$ ]] ||
+    err "Invalid scale factor '$SCALE'."
 
   if [[ -n "$CPU_LIMIT" ]]; then
     if [[ "$CPU_LIMIT" =~ ^[0-9]+$ ]]; then
-      (( CPU_LIMIT >= 1 )) || err "Invalid --cpu '$CPU_LIMIT'. Must be at least 1."
+      ((CPU_LIMIT >= 1)) || err "Invalid --cpu '$CPU_LIMIT'. Must be at least 1."
     elif [[ ! "$CPU_LIMIT" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
       err "Invalid --cpu '$CPU_LIMIT'. Use a positive integer (e.g. 4) or CPU pin list/range (e.g. 0-3, 0,2-3)."
     fi
   fi
 
   if [[ -n "$MEMORY_LIMIT" ]]; then
-    [[ "$MEMORY_LIMIT" =~ ^([1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])|[1-9][0-9]?%|100%)$ ]] \
-      || err "Invalid --memory '$MEMORY_LIMIT'. Use a size with unit (e.g. 8GiB, 4096MiB) or percentage (e.g. 50%)."
+    [[ "$MEMORY_LIMIT" =~ ^([1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])|[1-9][0-9]?%|100%)$ ]] ||
+      err "Invalid --memory '$MEMORY_LIMIT'. Use a size with unit (e.g. 8GiB, 4096MiB) or percentage (e.g. 50%)."
   fi
 
   if [[ -n "$STORAGE_LIMIT" ]]; then
-    [[ "$STORAGE_LIMIT" =~ ^[1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])$ ]] \
-      || err "Invalid --storage '$STORAGE_LIMIT'. Use a size with unit (e.g. 40GiB, 100GB)."
+    [[ "$STORAGE_LIMIT" =~ ^[1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])$ ]] ||
+      err "Invalid --storage '$STORAGE_LIMIT'. Use a size with unit (e.g. 40GiB, 100GB)."
   fi
 
-  [[ "$DOWNLOAD_RETRIES" =~ ^[1-9][0-9]*$ ]] \
-    || err "Invalid DOWNLOAD_RETRIES '$DOWNLOAD_RETRIES'. Must be a positive integer."
+  [[ "$DOWNLOAD_RETRIES" =~ ^[1-9][0-9]*$ ]] ||
+    err "Invalid DOWNLOAD_RETRIES '$DOWNLOAD_RETRIES'. Must be a positive integer."
 
-  [[ "$DOWNLOAD_RETRY_DELAY" =~ ^[0-9]+$ ]] \
-    || err "Invalid DOWNLOAD_RETRY_DELAY '$DOWNLOAD_RETRY_DELAY'. Must be a non-negative integer (seconds)."
+  [[ "$DOWNLOAD_RETRY_DELAY" =~ ^[0-9]+$ ]] ||
+    err "Invalid DOWNLOAD_RETRY_DELAY '$DOWNLOAD_RETRY_DELAY'. Must be a non-negative integer (seconds)."
 
   # Parse resolution preset
   case "${RESOLUTION,,}" in
-    hd|fhd|1080p)
+    hd | fhd | 1080p)
       WIDTH=1920
       HEIGHT=1080
       ;;
-    4k|uhd|2160p)
+    4k | uhd | 2160p)
       WIDTH=3840
       HEIGHT=2160
       ;;
@@ -1257,7 +1264,7 @@ validate_inputs() {
       if [[ "$RESOLUTION" =~ ^([0-9]+)x([0-9]+)$ ]]; then
         WIDTH="${BASH_REMATCH[1]}"
         HEIGHT="${BASH_REMATCH[2]}"
-        (( WIDTH >= 640 && HEIGHT >= 480 )) || err "Resolution must be at least 640x480."
+        ((WIDTH >= 640 && HEIGHT >= 480)) || err "Resolution must be at least 640x480."
       else
         err "Unsupported resolution '$RESOLUTION'. Use 'hd', '4k', or WIDTHxHEIGHT (e.g. 2560x1440)."
       fi
@@ -1274,7 +1281,7 @@ resolve_effective_options() {
         INSTALL_CUDA=false
       fi
       ;;
-    true|false)
+    true | false)
       INSTALL_CUDA="${INSTALL_CUDA,,}"
       ;;
     *)
@@ -1434,219 +1441,219 @@ main() {
     return 0
   fi
 
-# Check Incus availability
-command -v incus >/dev/null 2>&1 || err "'incus' CLI not found. Install Incus first."
+  # Check Incus availability
+  command -v incus >/dev/null 2>&1 || err "'incus' CLI not found. Install Incus first."
 
-if ! incus info >/dev/null 2>&1; then
-  err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
-fi
-
-# Resolve GPU, effective toggle options, VA-API, SSH authorized key, and RPM cache specs up-front so invalid inputs fail fast
-resolve_gpu_specs
-resolve_effective_options
-resolve_vaapi_support
-resolve_authorized_keys
-resolve_rpm_cache_dir
-
-if [[ "$NVIDIA_ENABLED" == true ]]; then
-  if ! command -v nvidia-container-cli >/dev/null 2>&1; then
-    warn "'nvidia-container-cli' was not found on the host. Incus nvidia.runtime=true requires libnvidia-container / nvidia-container-toolkit on the host to inject host NVIDIA driver libraries."
+  if ! incus info >/dev/null 2>&1; then
+    err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
   fi
-fi
 
-# Fail fast if container already exists and --recreate was not requested
-if [[ "$RECREATE" != true ]] && incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
-  err "Container '$CONTAINER_NAME' already exists. Pass --recreate to replace it or choose another --name."
-fi
+  # Resolve GPU, effective toggle options, VA-API, SSH authorized key, and RPM cache specs up-front so invalid inputs fail fast
+  resolve_gpu_specs
+  resolve_effective_options
+  resolve_vaapi_support
+  resolve_authorized_keys
+  resolve_rpm_cache_dir
 
-# Warn if any requested host proxy port is already bound
-if command -v ss >/dev/null 2>&1; then
-  if [[ -n "$PROXY_RDP_HOST_PORT" ]] && ss -tln | grep -qE ":${PROXY_RDP_HOST_PORT}[[:space:]]"; then
-    warn "Host TCP port ${PROXY_RDP_HOST_PORT} appears to already be in use. Adding the RDP proxy device may fail unless you pass a different --proxy-rdp-host-port."
+  if [[ "$NVIDIA_ENABLED" == true ]]; then
+    if ! command -v nvidia-container-cli >/dev/null 2>&1; then
+      warn "'nvidia-container-cli' was not found on the host. Incus nvidia.runtime=true requires libnvidia-container / nvidia-container-toolkit on the host to inject host NVIDIA driver libraries."
+    fi
   fi
-  if [[ -n "$PROXY_SSH_HOST_PORT" ]] && ss -tln | grep -qE ":${PROXY_SSH_HOST_PORT}[[:space:]]"; then
-    warn "Host TCP port ${PROXY_SSH_HOST_PORT} appears to already be in use. Adding the SSH proxy device may fail unless you pass a different --proxy-ssh-host-port."
+
+  # Fail fast if container already exists and --recreate was not requested
+  if [[ "$RECREATE" != true ]] && incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
+    err "Container '$CONTAINER_NAME' already exists. Pass --recreate to replace it or choose another --name."
   fi
-fi
 
-if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -eq 0 ]]; then
-  warn "No SSH authorized keys provided (--authorized-key). sshd requires public key auth; add keys to /home/${USERNAME}/.ssh/authorized_keys later to log in via SSH."
-fi
-
-# Ask for the container user password (used for both Linux and RDP via PAM) unless provided via env
-if [[ -z "${USER_PASSWORD:-}" ]]; then
-  prompt_password "password" USER_PASSWORD
-fi
-
-# Write password and authorized keys to restricted temp files on host so secrets never appear in process args
-TMP_USER_PASS_FILE="$(mktemp)"
-TMP_AUTH_KEYS_FILE="$(mktemp)"
-chmod 600 "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
-cleanup_setup() {
-  rm -f "${TMP_USER_PASS_FILE:-}" "${TMP_AUTH_KEYS_FILE:-}"
-  if [[ "$RPM_CACHE_ATTACHED" == true ]]; then
-    detach_rpm_cache "$CONTAINER_NAME" true
+  # Warn if any requested host proxy port is already bound
+  if command -v ss >/dev/null 2>&1; then
+    if [[ -n "$PROXY_RDP_HOST_PORT" ]] && ss -tln | grep -qE ":${PROXY_RDP_HOST_PORT}[[:space:]]"; then
+      warn "Host TCP port ${PROXY_RDP_HOST_PORT} appears to already be in use. Adding the RDP proxy device may fail unless you pass a different --proxy-rdp-host-port."
+    fi
+    if [[ -n "$PROXY_SSH_HOST_PORT" ]] && ss -tln | grep -qE ":${PROXY_SSH_HOST_PORT}[[:space:]]"; then
+      warn "Host TCP port ${PROXY_SSH_HOST_PORT} appears to already be in use. Adding the SSH proxy device may fail unless you pass a different --proxy-ssh-host-port."
+    fi
   fi
-}
-trap cleanup_setup EXIT
-printf '%s\n' "$USER_PASSWORD" > "$TMP_USER_PASS_FILE"
-unset USER_PASSWORD
-if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -gt 0 ]]; then
-  printf '%s\n' "${RESOLVED_AUTHORIZED_KEYS[@]}" > "$TMP_AUTH_KEYS_FILE"
-fi
 
-if [[ "$RECREATE" == true ]] && incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
-  log "Deleting existing container '$CONTAINER_NAME' (--recreate)..."
-  incus delete -f "$CONTAINER_NAME"
-fi
+  if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -eq 0 ]]; then
+    warn "No SSH authorized keys provided (--authorized-key). sshd requires public key auth; add keys to /home/${USERNAME}/.ssh/authorized_keys later to log in via SSH."
+  fi
 
-log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
-retry_cmd "Initialize Fedora ${FEDORA_VERSION} container" \
-  incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
+  # Ask for the container user password (used for both Linux and RDP via PAM) unless provided via env
+  if [[ -z "${USER_PASSWORD:-}" ]]; then
+    prompt_password "password" USER_PASSWORD
+  fi
 
-# Apply optional Incus CPU, memory, and root disk storage limits before first boot
-if [[ -n "$CPU_LIMIT" ]]; then
-  log "Setting CPU limit (limits.cpu=${CPU_LIMIT})..."
-  incus config set "$CONTAINER_NAME" "limits.cpu=${CPU_LIMIT}"
-fi
-if [[ -n "$MEMORY_LIMIT" ]]; then
-  log "Setting memory limit (limits.memory=${MEMORY_LIMIT})..."
-  incus config set "$CONTAINER_NAME" "limits.memory=${MEMORY_LIMIT}"
-fi
-if [[ -n "$STORAGE_LIMIT" ]]; then
-  log "Setting root disk storage quota (root size=${STORAGE_LIMIT})..."
-  incus config device override "$CONTAINER_NAME" root "size=${STORAGE_LIMIT}"
-fi
-if [[ "$EGRESS_ONLY" == true ]]; then
-  configure_egress_only_acl "$CONTAINER_NAME"
-fi
+  # Write password and authorized keys to restricted temp files on host so secrets never appear in process args
+  TMP_USER_PASS_FILE="$(mktemp)"
+  TMP_AUTH_KEYS_FILE="$(mktemp)"
+  chmod 600 "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
+  cleanup_setup() {
+    rm -f "${TMP_USER_PASS_FILE:-}" "${TMP_AUTH_KEYS_FILE:-}"
+    if [[ "$RPM_CACHE_ATTACHED" == true ]]; then
+      detach_rpm_cache "$CONTAINER_NAME" true
+    fi
+  }
+  trap cleanup_setup EXIT
+  printf '%s\n' "$USER_PASSWORD" >"$TMP_USER_PASS_FILE"
+  unset USER_PASSWORD
+  if [[ ${#RESOLVED_AUTHORIZED_KEYS[@]} -gt 0 ]]; then
+    printf '%s\n' "${RESOLVED_AUTHORIZED_KEYS[@]}" >"$TMP_AUTH_KEYS_FILE"
+  fi
 
-# Enable nesting and syscall interception for isolated Docker inside the container
-if [[ "$INSTALL_DOCKER" == true ]]; then
-  log "Configuring container nesting and syscall interception for isolated Docker..."
-  incus config set "$CONTAINER_NAME" \
-    security.nesting=true \
-    security.syscalls.intercept.mknod=true \
-    security.syscalls.intercept.setxattr=true
-fi
+  if [[ "$RECREATE" == true ]] && incus info "$CONTAINER_NAME" >/dev/null 2>&1; then
+    log "Deleting existing container '$CONTAINER_NAME' (--recreate)..."
+    incus delete -f "$CONTAINER_NAME"
+  fi
 
-# Attach GPU device(s) and configure NVIDIA runtime before first boot
-if [[ ${#RESOLVED_GPU_DEVICES[@]} -gt 0 ]]; then
-  gpu_idx=0
-  for gpu_args in "${RESOLVED_GPU_DEVICES[@]}"; do
-    dev_name="gpu${gpu_idx}"
-    log "Attaching GPU device '${dev_name}' (${gpu_args})..."
-    # shellcheck disable=SC2086
-    incus config device add "$CONTAINER_NAME" "$dev_name" gpu $gpu_args
-    gpu_idx=$((gpu_idx + 1))
+  log "Initializing Fedora ${FEDORA_VERSION} container '${CONTAINER_NAME}'..."
+  retry_cmd "Initialize Fedora ${FEDORA_VERSION} container" \
+    incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
+
+  # Apply optional Incus CPU, memory, and root disk storage limits before first boot
+  if [[ -n "$CPU_LIMIT" ]]; then
+    log "Setting CPU limit (limits.cpu=${CPU_LIMIT})..."
+    incus config set "$CONTAINER_NAME" "limits.cpu=${CPU_LIMIT}"
+  fi
+  if [[ -n "$MEMORY_LIMIT" ]]; then
+    log "Setting memory limit (limits.memory=${MEMORY_LIMIT})..."
+    incus config set "$CONTAINER_NAME" "limits.memory=${MEMORY_LIMIT}"
+  fi
+  if [[ -n "$STORAGE_LIMIT" ]]; then
+    log "Setting root disk storage quota (root size=${STORAGE_LIMIT})..."
+    incus config device override "$CONTAINER_NAME" root "size=${STORAGE_LIMIT}"
+  fi
+  if [[ "$EGRESS_ONLY" == true ]]; then
+    configure_egress_only_acl "$CONTAINER_NAME"
+  fi
+
+  # Enable nesting and syscall interception for isolated Docker inside the container
+  if [[ "$INSTALL_DOCKER" == true ]]; then
+    log "Configuring container nesting and syscall interception for isolated Docker..."
+    incus config set "$CONTAINER_NAME" \
+      security.nesting=true \
+      security.syscalls.intercept.mknod=true \
+      security.syscalls.intercept.setxattr=true
+  fi
+
+  # Attach GPU device(s) and configure NVIDIA runtime before first boot
+  if [[ ${#RESOLVED_GPU_DEVICES[@]} -gt 0 ]]; then
+    gpu_idx=0
+    for gpu_args in "${RESOLVED_GPU_DEVICES[@]}"; do
+      dev_name="gpu${gpu_idx}"
+      log "Attaching GPU device '${dev_name}' (${gpu_args})..."
+      # shellcheck disable=SC2086
+      incus config device add "$CONTAINER_NAME" "$dev_name" gpu $gpu_args
+      gpu_idx=$((gpu_idx + 1))
+    done
+  fi
+
+  if [[ "$NVIDIA_ENABLED" == true ]]; then
+    log "Enabling Incus NVIDIA userspace runtime (nvidia.runtime=true, nvidia.driver.capabilities=all)..."
+    incus config set "$CONTAINER_NAME" \
+      nvidia.runtime=true \
+      nvidia.driver.capabilities=all
+    attach_nvidia_graphics_manifests "$CONTAINER_NAME"
+  fi
+
+  # Attach any explicitly requested extra VA-API render node(s)
+  if [[ ${#VAAPI_EXTRA_NODES[@]} -gt 0 ]]; then
+    va_idx=0
+    for va_node in "${VAAPI_EXTRA_NODES[@]}"; do
+      log "Attaching VA-API render node 'vaapi${va_idx}' (${va_node})..."
+      incus config device add "$CONTAINER_NAME" "vaapi${va_idx}" unix-char \
+        "source=${va_node}" \
+        "path=${va_node}" \
+        mode=0666
+      va_idx=$((va_idx + 1))
+    done
+  fi
+
+  # >>> BEGIN WORKAROUND: lxc/incus#4543
+  if [[ "$WORKAROUND_INCUS_4543" != false ]]; then
+    apply_incus_issue_4543_workaround "$CONTAINER_NAME"
+  fi
+  # <<< END WORKAROUND: lxc/incus#4543
+
+  attach_rpm_cache "$CONTAINER_NAME"
+
+  log "Starting container '${CONTAINER_NAME}'..."
+  incus start "$CONTAINER_NAME"
+
+  log "Waiting for container networking to come online..."
+  NET_READY=false
+  for _ in $(seq 1 30); do
+    if incus exec "$CONTAINER_NAME" -- bash -c "ip -4 route show default | grep -q . && getent hosts fedoraproject.org >/dev/null 2>&1"; then
+      NET_READY=true
+      break
+    fi
+    sleep 2
   done
-fi
+  [[ "$NET_READY" == true ]] || err "Container '${CONTAINER_NAME}' did not get internet/DNS connectivity. If using firewalld on Fedora, ensure 'incusbr0' is in the trusted zone."
 
-if [[ "$NVIDIA_ENABLED" == true ]]; then
-  log "Enabling Incus NVIDIA userspace runtime (nvidia.runtime=true, nvidia.driver.capabilities=all)..."
-  incus config set "$CONTAINER_NAME" \
-    nvidia.runtime=true \
-    nvidia.driver.capabilities=all
-  attach_nvidia_graphics_manifests "$CONTAINER_NAME"
-fi
+  enable_rpm_cache_in_container "$CONTAINER_NAME"
 
-# Attach any explicitly requested extra VA-API render node(s)
-if [[ ${#VAAPI_EXTRA_NODES[@]} -gt 0 ]]; then
-  va_idx=0
-  for va_node in "${VAAPI_EXTRA_NODES[@]}"; do
-    log "Attaching VA-API render node 'vaapi${va_idx}' (${va_node})..."
-    incus config device add "$CONTAINER_NAME" "vaapi${va_idx}" unix-char \
-      "source=${va_node}" \
-      "path=${va_node}" \
-      mode=0666
-    va_idx=$((va_idx + 1))
-  done
-fi
+  log "Installing KDE Plasma Wayland, KRdp, PipeWire, Vulkan, and desktop essentials (this may take a few minutes)..."
+  retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
+    incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False \
+    plasma-desktop \
+    plasma-workspace \
+    kwin \
+    krdp \
+    xdg-desktop-portal \
+    xdg-desktop-portal-kde \
+    pipewire \
+    wireplumber \
+    pipewire-pulseaudio \
+    plasma-pa \
+    xorg-x11-server-Xwayland \
+    mesa-dri-drivers \
+    mesa-vulkan-drivers \
+    mesa-libgbm \
+    libglvnd-gles \
+    libglvnd-egl \
+    libglvnd-glx \
+    vulkan-loader \
+    vulkan-tools \
+    glx-utils \
+    ffmpeg-free \
+    plasma-systemsettings \
+    kscreen \
+    konsole \
+    dolphin \
+    kate \
+    plasma-breeze \
+    breeze-icon-theme \
+    breeze-cursor-theme \
+    kde-gtk-config \
+    polkit-kde \
+    plasma-lookandfeel-fedora \
+    xdg-user-dirs \
+    default-fonts-core-sans \
+    default-fonts-core-mono \
+    google-noto-sans-fonts \
+    dbus-broker \
+    openssh-server \
+    sudo \
+    openssl \
+    passwd \
+    procps-ng \
+    which \
+    curl \
+    ca-certificates
 
-# >>> BEGIN WORKAROUND: lxc/incus#4543
-if [[ "$WORKAROUND_INCUS_4543" != false ]]; then
-  apply_incus_issue_4543_workaround "$CONTAINER_NAME"
-fi
-# <<< END WORKAROUND: lxc/incus#4543
-
-attach_rpm_cache "$CONTAINER_NAME"
-
-log "Starting container '${CONTAINER_NAME}'..."
-incus start "$CONTAINER_NAME"
-
-log "Waiting for container networking to come online..."
-NET_READY=false
-for _ in $(seq 1 30); do
-  if incus exec "$CONTAINER_NAME" -- bash -c "ip -4 route show default | grep -q . && getent hosts fedoraproject.org >/dev/null 2>&1"; then
-    NET_READY=true
-    break
+  # >>> BEGIN WORKAROUND: kpipewire-vulkan
+  if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
+    apply_kpipewire_vulkan_workaround "$CONTAINER_NAME"
   fi
-  sleep 2
-done
-[[ "$NET_READY" == true ]] || err "Container '${CONTAINER_NAME}' did not get internet/DNS connectivity. If using firewalld on Fedora, ensure 'incusbr0' is in the trusted zone."
+  # <<< END WORKAROUND: kpipewire-vulkan
 
-enable_rpm_cache_in_container "$CONTAINER_NAME"
-
-log "Installing KDE Plasma Wayland, KRdp, PipeWire, Vulkan, and desktop essentials (this may take a few minutes)..."
-retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
-  incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False \
-  plasma-desktop \
-  plasma-workspace \
-  kwin \
-  krdp \
-  xdg-desktop-portal \
-  xdg-desktop-portal-kde \
-  pipewire \
-  wireplumber \
-  pipewire-pulseaudio \
-  plasma-pa \
-  xorg-x11-server-Xwayland \
-  mesa-dri-drivers \
-  mesa-vulkan-drivers \
-  mesa-libgbm \
-  libglvnd-gles \
-  libglvnd-egl \
-  libglvnd-glx \
-  vulkan-loader \
-  vulkan-tools \
-  glx-utils \
-  ffmpeg-free \
-  plasma-systemsettings \
-  kscreen \
-  konsole \
-  dolphin \
-  kate \
-  plasma-breeze \
-  breeze-icon-theme \
-  breeze-cursor-theme \
-  kde-gtk-config \
-  polkit-kde \
-  plasma-lookandfeel-fedora \
-  xdg-user-dirs \
-  default-fonts-core-sans \
-  default-fonts-core-mono \
-  google-noto-sans-fonts \
-  dbus-broker \
-  openssh-server \
-  sudo \
-  openssl \
-  passwd \
-  procps-ng \
-  which \
-  curl \
-  ca-certificates
-
-# >>> BEGIN WORKAROUND: kpipewire-vulkan
-if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
-  apply_kpipewire_vulkan_workaround "$CONTAINER_NAME"
-fi
-# <<< END WORKAROUND: kpipewire-vulkan
-
-if [[ "$NVIDIA_ENABLED" == true ]]; then
-  log "Installing NVIDIA EGL external platforms (egl-gbm, egl-wayland, egl-wayland2) and linking nvidia-drm GBM backend..."
-  retry_cmd "Install NVIDIA EGL external platforms" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y egl-gbm egl-wayland egl-wayland2
-  incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
+  if [[ "$NVIDIA_ENABLED" == true ]]; then
+    log "Installing NVIDIA EGL external platforms (egl-gbm, egl-wayland, egl-wayland2) and linking nvidia-drm GBM backend..."
+    retry_cmd "Install NVIDIA EGL external platforms" \
+      incus exec "$CONTAINER_NAME" -- dnf install -y egl-gbm egl-wayland egl-wayland2
+    incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
 set -euo pipefail
 ldconfig
 mkdir -p /usr/lib64/gbm
@@ -1661,74 +1668,74 @@ else
   echo "WARNING: libnvidia-allocator.so.1 not found inside container; skipping nvidia-drm_gbm.so symlink." >&2
 fi
 REMOTE_EOF
-fi
+  fi
 
-install_vaapi_drivers "$CONTAINER_NAME"
-install_vscode "$CONTAINER_NAME"
-install_antigravity_app "$CONTAINER_NAME"
+  install_vaapi_drivers "$CONTAINER_NAME"
+  install_vscode "$CONTAINER_NAME"
+  install_antigravity_app "$CONTAINER_NAME"
 
-if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
-  log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, and standard build tools)..."
-  retry_cmd "Install dev and build tools" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y \
-    openssh-clients \
-    git \
-    fastfetch \
-    htop \
-    uv \
-    conda \
-    mamba \
-    rust \
-    cargo \
-    clippy \
-    rustfmt \
-    rust-analyzer \
-    rust-src \
-    gcc \
-    gcc-c++ \
-    clang \
-    lld \
-    make \
-    cmake \
-    ninja-build \
-    meson \
-    autoconf \
-    automake \
-    libtool \
-    pkgconf-pkg-config \
-    binutils \
-    glibc-devel \
-    bison \
-    flex \
-    gdb \
-    strace \
-    patch \
-    diffutils \
-    file \
-    gettext \
-    openssl-devel
-fi
+  if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
+    log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, and standard build tools)..."
+    retry_cmd "Install dev and build tools" \
+      incus exec "$CONTAINER_NAME" -- dnf install -y \
+      openssh-clients \
+      git \
+      fastfetch \
+      htop \
+      uv \
+      conda \
+      mamba \
+      rust \
+      cargo \
+      clippy \
+      rustfmt \
+      rust-analyzer \
+      rust-src \
+      gcc \
+      gcc-c++ \
+      clang \
+      lld \
+      make \
+      cmake \
+      ninja-build \
+      meson \
+      autoconf \
+      automake \
+      libtool \
+      pkgconf-pkg-config \
+      binutils \
+      glibc-devel \
+      bison \
+      flex \
+      gdb \
+      strace \
+      patch \
+      diffutils \
+      file \
+      gettext \
+      openssl-devel
+  fi
 
-if [[ "$INSTALL_DOCKER" == true ]]; then
-  log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
-  retry_cmd "Install isolated Docker engine" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y \
-    moby-engine \
-    docker-cli \
-    docker-compose \
-    docker-buildx \
-    containerd \
-    fuse-overlayfs \
-    iptables-nft
-fi
+  if [[ "$INSTALL_DOCKER" == true ]]; then
+    log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
+    retry_cmd "Install isolated Docker engine" \
+      incus exec "$CONTAINER_NAME" -- dnf install -y \
+      moby-engine \
+      docker-cli \
+      docker-compose \
+      docker-buildx \
+      containerd \
+      fuse-overlayfs \
+      iptables-nft
+  fi
 
-if [[ "$INSTALL_CUDA" == true ]]; then
-  log "Installing NVIDIA CUDA toolkit inside container (selecting newest Fedora CUDA repo with cuda-toolkit)..."
-  incus exec "$CONTAINER_NAME" -- env \
-    FEDORA_VERSION="$FEDORA_VERSION" \
-    DOWNLOAD_RETRIES="$DOWNLOAD_RETRIES" \
-    DOWNLOAD_RETRY_DELAY="$DOWNLOAD_RETRY_DELAY" \
-    bash -s <<'REMOTE_EOF'
+  if [[ "$INSTALL_CUDA" == true ]]; then
+    log "Installing NVIDIA CUDA toolkit inside container (selecting newest Fedora CUDA repo with cuda-toolkit)..."
+    incus exec "$CONTAINER_NAME" -- env \
+      FEDORA_VERSION="$FEDORA_VERSION" \
+      DOWNLOAD_RETRIES="$DOWNLOAD_RETRIES" \
+      DOWNLOAD_RETRY_DELAY="$DOWNLOAD_RETRY_DELAY" \
+      bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
 ARCH="$(uname -m)"
@@ -1753,12 +1760,12 @@ fi
 echo "Using NVIDIA CUDA repository: fedora${SELECTED_REPO_VER}/${ARCH}"
 REMOTE_EOF
 
-  # Install cuda-toolkit (NOT the 'cuda' metapackage) so container CUDA libraries/nvcc do not
-  # install host kernel nvidia-driver RPMs that conflict with Incus nvidia.runtime=true.
-  retry_cmd "Install NVIDIA CUDA toolkit" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y gcc-c++ make cuda-toolkit
+    # Install cuda-toolkit (NOT the 'cuda' metapackage) so container CUDA libraries/nvcc do not
+    # install host kernel nvidia-driver RPMs that conflict with Incus nvidia.runtime=true.
+    retry_cmd "Install NVIDIA CUDA toolkit" \
+      incus exec "$CONTAINER_NAME" -- dnf install -y gcc-c++ make cuda-toolkit
 
-  incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
+    incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
 set -euo pipefail
 cat <<'EOF' > /etc/profile.d/cuda.sh
 export CUDA_HOME=/usr/local/cuda
@@ -1774,26 +1781,26 @@ cat <<'EOF' > /etc/ld.so.conf.d/cuda.conf
 EOF
 ldconfig
 REMOTE_EOF
-fi
+  fi
 
-# Install nvtop alongside NVIDIA CUDA/compute tools.
-if [[ "$INSTALL_CUDA" == true ]]; then
-  log "Installing nvtop for NVIDIA GPU monitoring..."
-  retry_cmd "Install nvtop" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y nvtop
-fi
+  # Install nvtop alongside NVIDIA CUDA/compute tools.
+  if [[ "$INSTALL_CUDA" == true ]]; then
+    log "Installing nvtop for NVIDIA GPU monitoring..."
+    retry_cmd "Install nvtop" \
+      incus exec "$CONTAINER_NAME" -- dnf install -y nvtop
+  fi
 
-# Install NVIDIA Container Toolkit inside the container so nested Docker can use --gpus all
-# whenever Docker and NVIDIA support tools (--cuda / auto on NVIDIA passthrough) are enabled.
-if [[ "$INSTALL_DOCKER" == true && "$INSTALL_CUDA" == true ]]; then
-  log "Installing NVIDIA Container Toolkit for nested Docker GPU passthrough..."
-  retry_cmd "Download NVIDIA Container Toolkit repo" \
-    incus exec "$CONTAINER_NAME" -- curl -fsSL --connect-timeout 15 \
+  # Install NVIDIA Container Toolkit inside the container so nested Docker can use --gpus all
+  # whenever Docker and NVIDIA support tools (--cuda / auto on NVIDIA passthrough) are enabled.
+  if [[ "$INSTALL_DOCKER" == true && "$INSTALL_CUDA" == true ]]; then
+    log "Installing NVIDIA Container Toolkit for nested Docker GPU passthrough..."
+    retry_cmd "Download NVIDIA Container Toolkit repo" \
+      incus exec "$CONTAINER_NAME" -- curl -fsSL --connect-timeout 15 \
       https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
       -o /etc/yum.repos.d/nvidia-container-toolkit.repo
-  retry_cmd "Install NVIDIA Container Toolkit" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y nvidia-container-toolkit
-  incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
+    retry_cmd "Install NVIDIA Container Toolkit" \
+      incus exec "$CONTAINER_NAME" -- dnf install -y nvidia-container-toolkit
+    incus exec "$CONTAINER_NAME" -- bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
 nvidia-ctk runtime configure --runtime=docker
@@ -1806,12 +1813,12 @@ if [[ -f /etc/nvidia-container-runtime/config.toml ]]; then
 fi
 ldconfig
 REMOTE_EOF
-fi
+  fi
 
-detach_rpm_cache "$CONTAINER_NAME"
+  detach_rpm_cache "$CONTAINER_NAME"
 
-log "Creating user '${USERNAME}' and preparing home directories..."
-incus exec "$CONTAINER_NAME" -- env USERNAME="$USERNAME" INSTALL_DOCKER="$INSTALL_DOCKER" bash -s <<'REMOTE_EOF'
+  log "Creating user '${USERNAME}' and preparing home directories..."
+  incus exec "$CONTAINER_NAME" -- env USERNAME="$USERNAME" INSTALL_DOCKER="$INSTALL_DOCKER" bash -s <<'REMOTE_EOF'
 set -euo pipefail
 if ! id -u "$USERNAME" >/dev/null 2>&1; then
   useradd -m -G wheel "$USERNAME"
@@ -1830,27 +1837,27 @@ chmod 700 "/home/${USERNAME}/.ssh"
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.ssh"
 REMOTE_EOF
 
-install_antigravity_cli "$CONTAINER_NAME" "$USERNAME"
+  install_antigravity_cli "$CONTAINER_NAME" "$USERNAME"
 
-log "Setting password and SSH authorized_keys (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s)) for '${USERNAME}'..."
-incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
-incus file push "$TMP_AUTH_KEYS_FILE" "${CONTAINER_NAME}/home/${USERNAME}/.ssh/authorized_keys" --mode=0600
-rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
+  log "Setting password and SSH authorized_keys (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s)) for '${USERNAME}'..."
+  incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
+  incus file push "$TMP_AUTH_KEYS_FILE" "${CONTAINER_NAME}/home/${USERNAME}/.ssh/authorized_keys" --mode=0600
+  rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
 
-log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), hardened sshd, and Docker services..."
-incus exec "$CONTAINER_NAME" -- env \
-  CONTAINER_NAME="$CONTAINER_NAME" \
-  USERNAME="$USERNAME" \
-  WIDTH="$WIDTH" \
-  HEIGHT="$HEIGHT" \
-  SCALE="$SCALE" \
-  INSTALL_DOCKER="$INSTALL_DOCKER" \
-  INSTALL_CUDA="$INSTALL_CUDA" \
-  INSTALL_DEV_TOOLS="$INSTALL_DEV_TOOLS" \
-  VAAPI_AMD="$VAAPI_AMD" \
-  VAAPI_INTEL="$VAAPI_INTEL" \
-  VAAPI_NVIDIA="$VAAPI_NVIDIA" \
-  bash -s <<'REMOTE_EOF'
+  log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), hardened sshd, and Docker services..."
+  incus exec "$CONTAINER_NAME" -- env \
+    CONTAINER_NAME="$CONTAINER_NAME" \
+    USERNAME="$USERNAME" \
+    WIDTH="$WIDTH" \
+    HEIGHT="$HEIGHT" \
+    SCALE="$SCALE" \
+    INSTALL_DOCKER="$INSTALL_DOCKER" \
+    INSTALL_CUDA="$INSTALL_CUDA" \
+    INSTALL_DEV_TOOLS="$INSTALL_DEV_TOOLS" \
+    VAAPI_AMD="$VAAPI_AMD" \
+    VAAPI_INTEL="$VAAPI_INTEL" \
+    VAAPI_NVIDIA="$VAAPI_NVIDIA" \
+    bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
 # Set the container user's Linux password from the temporary file, then remove it
@@ -2065,63 +2072,63 @@ systemctl --user -M "${USERNAME}@" enable app-org.kde.krdpserver.service
 systemctl --user -M "${USERNAME}@" start plasma-headless-session.service
 REMOTE_EOF
 
-if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
-  log "Exposing RDP on host ${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT} -> container:3389 via Incus proxy device..."
-  incus config device add "$CONTAINER_NAME" rdp proxy \
-    "listen=tcp:${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT}" \
-    "connect=tcp:127.0.0.1:3389"
-fi
-
-if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
-  log "Exposing SSH on host ${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT} -> container:22 via Incus proxy device..."
-  incus config device add "$CONTAINER_NAME" ssh proxy \
-    "listen=tcp:${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT}" \
-    "connect=tcp:127.0.0.1:22"
-fi
-
-log "Waiting for sshd (port 22) and KRdp server (port 3389) to listen inside container..."
-SSH_READY=false
-for _ in $(seq 1 15); do
-  if incus exec "$CONTAINER_NAME" -- bash -c "ss -tln | grep -q ':22 '" >/dev/null 2>&1; then
-    SSH_READY=true
-    break
+  if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
+    log "Exposing RDP on host ${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT} -> container:3389 via Incus proxy device..."
+    incus config device add "$CONTAINER_NAME" rdp proxy \
+      "listen=tcp:${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT}" \
+      "connect=tcp:127.0.0.1:3389"
   fi
-  sleep 1
-done
-[[ "$SSH_READY" == true ]] || warn "sshd is not listening on port 22 yet. Check logs with: incus exec ${CONTAINER_NAME} -- journalctl -u sshd.service"
 
-RDP_READY=false
-for _ in $(seq 1 30); do
-  if incus exec "$CONTAINER_NAME" -- bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1; then
-    RDP_READY=true
-    break
+  if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
+    log "Exposing SSH on host ${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT} -> container:22 via Incus proxy device..."
+    incus config device add "$CONTAINER_NAME" ssh proxy \
+      "listen=tcp:${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT}" \
+      "connect=tcp:127.0.0.1:22"
   fi
-  sleep 1
-done
-[[ "$RDP_READY" == true ]] || warn "KRdp server is not listening on port 3389 yet. Check logs with: incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'journalctl --user -u app-org.kde.krdpserver.service'"
 
-CONTAINER_IP="$(incus exec "$CONTAINER_NAME" -- bash -c "ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if (\$i==\"src\") {print \$(i+1); exit}}'" 2>/dev/null || true)"
-CONTAINER_IP="${CONTAINER_IP:-<container-ip>}"
+  log "Waiting for sshd (port 22) and KRdp server (port 3389) to listen inside container..."
+  SSH_READY=false
+  for _ in $(seq 1 15); do
+    if incus exec "$CONTAINER_NAME" -- bash -c "ss -tln | grep -q ':22 '" >/dev/null 2>&1; then
+      SSH_READY=true
+      break
+    fi
+    sleep 1
+  done
+  [[ "$SSH_READY" == true ]] || warn "sshd is not listening on port 22 yet. Check logs with: incus exec ${CONTAINER_NAME} -- journalctl -u sshd.service"
 
-if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
-  RDP_PROXY_SUMMARY="${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT} -> container:3389"
-  RDP_CONNECT_TARGET="127.0.0.1:${PROXY_RDP_HOST_PORT}"
-  RDP_REMOTE_TARGET="<host-ip>:${PROXY_RDP_HOST_PORT}"
-else
-  RDP_PROXY_SUMMARY="none (container port 3389 only; pass --proxy-rdp-host-port to expose on host)"
-  RDP_CONNECT_TARGET="${CONTAINER_IP}:3389"
-  RDP_REMOTE_TARGET="${CONTAINER_IP}:3389"
-fi
+  RDP_READY=false
+  for _ in $(seq 1 30); do
+    if incus exec "$CONTAINER_NAME" -- bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1; then
+      RDP_READY=true
+      break
+    fi
+    sleep 1
+  done
+  [[ "$RDP_READY" == true ]] || warn "KRdp server is not listening on port 3389 yet. Check logs with: incus exec ${CONTAINER_NAME} -- su - ${USERNAME} -c 'journalctl --user -u app-org.kde.krdpserver.service'"
 
-if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
-  SSH_PROXY_SUMMARY="${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT} -> container:22"
-  SSH_CONNECT_CMD="ssh -p ${PROXY_SSH_HOST_PORT} ${USERNAME}@127.0.0.1"
-else
-  SSH_PROXY_SUMMARY="none (container port 22 only; pass --proxy-ssh-host-port to expose on host)"
-  SSH_CONNECT_CMD="ssh ${USERNAME}@${CONTAINER_IP}"
-fi
+  CONTAINER_IP="$(incus exec "$CONTAINER_NAME" -- bash -c "ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if (\$i==\"src\") {print \$(i+1); exit}}'" 2>/dev/null || true)"
+  CONTAINER_IP="${CONTAINER_IP:-<container-ip>}"
 
-cat <<EOF
+  if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
+    RDP_PROXY_SUMMARY="${LISTEN_ADDRESS}:${PROXY_RDP_HOST_PORT} -> container:3389"
+    RDP_CONNECT_TARGET="127.0.0.1:${PROXY_RDP_HOST_PORT}"
+    RDP_REMOTE_TARGET="<host-ip>:${PROXY_RDP_HOST_PORT}"
+  else
+    RDP_PROXY_SUMMARY="none (container port 3389 only; pass --proxy-rdp-host-port to expose on host)"
+    RDP_CONNECT_TARGET="${CONTAINER_IP}:3389"
+    RDP_REMOTE_TARGET="${CONTAINER_IP}:3389"
+  fi
+
+  if [[ -n "$PROXY_SSH_HOST_PORT" ]]; then
+    SSH_PROXY_SUMMARY="${LISTEN_ADDRESS}:${PROXY_SSH_HOST_PORT} -> container:22"
+    SSH_CONNECT_CMD="ssh -p ${PROXY_SSH_HOST_PORT} ${USERNAME}@127.0.0.1"
+  else
+    SSH_PROXY_SUMMARY="none (container port 22 only; pass --proxy-ssh-host-port to expose on host)"
+    SSH_CONNECT_CMD="ssh ${USERNAME}@${CONTAINER_IP}"
+  fi
+
+  cat <<EOF
 
 ====================================================================
 Fedora KDE Plasma Wayland RDP container is ready!
@@ -2135,7 +2142,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   RDP service    : container:3389 (host proxy: ${RDP_PROXY_SUMMARY})
   SSH service    : container:22   (host proxy: ${SSH_PROXY_SUMMARY})
   Resource limits: cpu=${CPU_LIMIT:-unlimited}, memory=${MEMORY_LIMIT:-unlimited}, storage=${STORAGE_LIMIT:-unlimited}
-  Network egress : $( [[ "$EGRESS_ONLY" == true ]] && printf 'public-only (ACL: %s)' "$EGRESS_ONLY_ACL_NAME" || printf 'unrestricted' )
+  Network egress : $([[ "$EGRESS_ONLY" == true ]] && printf 'public-only (ACL: %s)' "$EGRESS_ONLY_ACL_NAME" || printf 'unrestricted')
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
@@ -2145,7 +2152,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Antigravity    : ${INSTALL_ANTIGRAVITY}
   Incus #4543 WA : ${WORKAROUND_INCUS_4543_APPLIED} (mode: ${WORKAROUND_INCUS_4543})
   KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
-  RPM cache      : $( [[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled' )
+  RPM cache      : $([[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled')
 
 Connect examples:
   # SSH (key-based auth):

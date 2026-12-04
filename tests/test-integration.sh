@@ -187,7 +187,7 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
     PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
   fi
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
-  if command -v vulkaninfo >/dev/null 2>&1 && grep -q 'VK_KHR_video_encode_h264' <<< "$(vulkaninfo 2>/dev/null || true)"; then
+  if command -v vulkaninfo >/dev/null 2>&1 && grep -q 'VK_KHR_video_encode_h264' <<<"$(vulkaninfo 2>/dev/null || true)"; then
     PROVISION_CMD+=(--workaround-kpipewire-vulkan)
   fi
   # <<< END WORKAROUND: kpipewire-vulkan
@@ -223,8 +223,8 @@ ct_exec() {
 }
 
 ct_user_exec() {
-  local cmd="$1"
-  incus exec "$TARGET_CONTAINER" -- su - "$TARGET_USER" -c "$cmd"
+  local user_cmd="$1"
+  incus exec "$TARGET_CONTAINER" -- su - "$TARGET_USER" -c "$user_cmd"
 }
 
 get_container_ip() {
@@ -248,6 +248,7 @@ else
   assert_succeeds "KRdp is listening on container port 3389" \
     ct_exec bash -c "ss -tln | grep -q ':3389 '"
 
+  # shellcheck disable=SC2016
   KRDP_CMDLINE="$(ct_exec bash -c 'tr "\0" " " < /proc/$(pgrep -x krdpserver | head -n 1)/cmdline' 2>/dev/null || true)"
   assert_not_contains "krdpserver cmdline has no --password" "$KRDP_CMDLINE" "--password"
   assert_not_contains "krdpserver cmdline has no --username" "$KRDP_CMDLINE" "--username"
@@ -258,6 +259,7 @@ else
   assert_succeeds "no plaintext password.txt exists" \
     ct_exec test ! -e "/home/${TARGET_USER}/.config/krdp/password.txt"
 
+  # shellcheck disable=SC2016
   PERM_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore Lookup ss kde-authorized remote-desktop' 2>/dev/null || true)"
   assert_contains "org.kde.krdpserver pre-authorized in portal PermissionStore" "$PERM_OUT" "org.kde.krdpserver"
 fi
@@ -314,13 +316,13 @@ if [[ "$SKIP_PROXIES" == true ]]; then
   skip "host proxy device checks" "skipped by flag (--skip-proxies)"
 else
   DEV_LIST="$(incus config device list "$TARGET_CONTAINER" 2>/dev/null || true)"
-  if grep -qx "rdp" <<< "$DEV_LIST"; then
+  if grep -qx "rdp" <<<"$DEV_LIST"; then
     pass "Incus 'rdp' host proxy device attached"
   else
     skip "Incus 'rdp' host proxy device" "container was not provisioned with --proxy-rdp-host-port"
   fi
 
-  if grep -qx "ssh" <<< "$DEV_LIST"; then
+  if grep -qx "ssh" <<<"$DEV_LIST"; then
     pass "Incus 'ssh' host proxy device attached"
   else
     skip "Incus 'ssh' host proxy device" "container was not provisioned with --proxy-ssh-host-port"
@@ -351,9 +353,9 @@ else
   if [[ -n "$CFG_MEM" ]]; then
     CT_MEM_MB="$(ct_exec bash -c "free -m | awk '/^Mem:/ {print \$2}'" 2>/dev/null || true)"
     if [[ "$CFG_MEM" =~ ^([0-9]+)[Gg][Ii]?[Bb]$ && -n "$CT_MEM_MB" ]]; then
-      EXPECTED_MB="$(( BASH_REMATCH[1] * 1024 ))"
+      EXPECTED_MB="$((BASH_REMATCH[1] * 1024))"
       # Allow +/- 10% for GiB vs GB / kernel rounding
-      if (( CT_MEM_MB >= (EXPECTED_MB * 90 / 100) && CT_MEM_MB <= (EXPECTED_MB * 110 / 100) )); then
+      if ((CT_MEM_MB >= (EXPECTED_MB * 90 / 100) && CT_MEM_MB <= (EXPECTED_MB * 110 / 100))); then
         pass "memory limit enforced inside container (limits.memory=${CFG_MEM}, observed ${CT_MEM_MB} MiB)"
       else
         fail "memory limit enforced inside container (limits.memory=${CFG_MEM})" "observed ${CT_MEM_MB} MiB, expected ~${EXPECTED_MB} MiB"
@@ -422,6 +424,7 @@ elif ct_exec rpm -q git fastfetch htop rust cargo uv conda mamba >/dev/null 2>&1
     ct_user_exec 'command -v git fastfetch htop uv conda mamba micromamba rustc cargo clippy-driver rustfmt gcc g++ clang make cmake ninja meson >/dev/null'
   assert_succeeds "ssh-agent.socket is active" \
     ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
+  # shellcheck disable=SC2016
   assert_succeeds "SSH_AUTH_SOCK is exported in login shell" \
     ct_user_exec '[[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]'
 else
@@ -478,9 +481,9 @@ if [[ "$SKIP_GPU" == true ]]; then
   skip "GPU, Vulkan, VA-API & NVIDIA/CUDA checks" "skipped by flag (--skip-gpu)"
 else
   if [[ -d /dev/dri ]] && compgen -G "/dev/dri/renderD*" >/dev/null; then
-    if command -v vulkaninfo >/dev/null 2>&1 && grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<< "$(vulkaninfo --summary 2>/dev/null || true)"; then
+    if command -v vulkaninfo >/dev/null 2>&1 && grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<<"$(vulkaninfo --summary 2>/dev/null || true)"; then
       VULKAN_OUT="$(ct_user_exec 'vulkaninfo --summary' 2>/dev/null || true)"
-      if grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<< "$VULKAN_OUT"; then
+      if grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<<"$VULKAN_OUT"; then
         pass "hardware Vulkan GPU visible inside container"
       else
         fail "hardware Vulkan GPU visible inside container" "no non-CPU Vulkan device reported by vulkaninfo"
@@ -546,6 +549,7 @@ else
           ct_exec grep -qE '^no-cgroups[[:space:]]*=[[:space:]]*true' /etc/nvidia-container-runtime/config.toml
 
         if [[ "$WITH_DOCKER_RUN" == true ]]; then
+          # shellcheck disable=SC2016
           CT_FEDORA_VER="$(ct_exec bash -c '. /etc/os-release && printf "%s" "$VERSION_ID"' 2>/dev/null || printf '%s' "$FEDORA_VERSION")"
           CUDA_DOCKER_IMAGE="registry.fedoraproject.org/fedora:${CT_FEDORA_VER}"
           assert_succeeds "Docker --gpus all exposes NVIDIA GPU (nvidia-smi)" \
@@ -572,7 +576,7 @@ else
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   host_has_vulkan_video_encode() {
     command -v vulkaninfo >/dev/null 2>&1 || return 1
-    grep -q 'VK_KHR_video_encode_h264' <<< "$(vulkaninfo 2>/dev/null || true)"
+    grep -q 'VK_KHR_video_encode_h264' <<<"$(vulkaninfo 2>/dev/null || true)"
   }
 
   KPW_LIB_PATH="$(ct_exec bash -c "ldconfig -p | awk '/libKPipeWireRecord\\.so\\.6 /{print \$NF; exit}'" 2>/dev/null || true)"
@@ -624,12 +628,12 @@ else
 
           assert_succeeds "KRdp accepts H.264 GFX probe session" \
             "$VK_RDP_BIN" \
-              --host "$VK_RDP_HOST" \
-              --port "$VK_RDP_PORT" \
-              --user "$TARGET_USER" \
-              --password "$TEST_PASSWORD" \
-              --probe-h264 \
-              --timeout 20
+            --host "$VK_RDP_HOST" \
+            --port "$VK_RDP_PORT" \
+            --user "$TARGET_USER" \
+            --password "$TEST_PASSWORD" \
+            --probe-h264 \
+            --timeout 20
 
           KRDP_VK_LOG="$(ct_user_exec "XDG_RUNTIME_DIR=/run/user/\$(id -u) journalctl --user -u app-org.kde.krdpserver.service --since '${VK_LOG_SINCE}' --no-pager" 2>/dev/null || true)"
           VK_FAIL_BEFORE="$FAIL_COUNT"
@@ -641,7 +645,7 @@ else
           assert_not_contains "KRdp does not fall back to software libopenh264" "$KRDP_VK_LOG" "libopenh264"
           assert_not_contains "KRdp does not fall back to software libx264" "$KRDP_VK_LOG" "libx264"
           assert_not_contains "KRdp encoder creation succeeds" "$KRDP_VK_LOG" "No encoder could be created"
-          if (( FAIL_COUNT > VK_FAIL_BEFORE )) && [[ -n "$KRDP_VK_LOG" ]]; then
+          if ((FAIL_COUNT > VK_FAIL_BEFORE)) && [[ -n "$KRDP_VK_LOG" ]]; then
             printf '  [diag] KRdp Vulkan Video journal:\n%s\n' "$KRDP_VK_LOG"
           fi
 
@@ -675,6 +679,7 @@ fi
 section "RDP Visual Painting & Dynamic Resize (Opt-in)"
 
 find_qml_runner() {
+  # shellcheck disable=SC2016
   ct_exec bash -c '
     for candidate in qml-qt6 qml6 qml /usr/lib64/qt6/bin/qml; do
       if command -v "$candidate" >/dev/null 2>&1; then
@@ -744,13 +749,13 @@ else
         sleep 2
 
         if "$RDP_HELPER_BIN" \
-            --host "$RDP_HOST" \
-            --port "$RDP_PORT_TARGET" \
-            --user "$TARGET_USER" \
-            --password "$TEST_PASSWORD" \
-            --initial-w 1280 --initial-h 720 \
-            --resize-w 1600 --resize-h 900 \
-            --timeout 35; then
+          --host "$RDP_HOST" \
+          --port "$RDP_PORT_TARGET" \
+          --user "$TARGET_USER" \
+          --password "$TEST_PASSWORD" \
+          --initial-w 1280 --initial-h 720 \
+          --resize-w 1600 --resize-h 900 \
+          --timeout 35; then
           pass "RDP 4-quadrant live painting and dynamic resize (1280x720 -> 1600x900)"
         else
           KRDP_FAIL_LOG="$(ct_exec journalctl --user -M "${TARGET_USER}@" -u app-org.kde.krdpserver.service -n 25 --no-pager 2>/dev/null || true)"
@@ -761,6 +766,7 @@ else
         fi
 
         # Clean up QML test window inside container
+        # shellcheck disable=SC2016
         ct_user_exec 'if [[ -f /tmp/quadrant-test.pid ]]; then kill "$(cat /tmp/quadrant-test.pid)" 2>/dev/null || true; rm -f /tmp/quadrant-test.pid; fi' >/dev/null 2>&1 || true
         ct_exec rm -f /tmp/quadrant-test.qml /tmp/quadrant-test.log >/dev/null 2>&1 || true
       fi

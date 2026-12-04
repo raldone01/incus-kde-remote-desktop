@@ -56,12 +56,12 @@ while [[ $# -gt 0 ]]; do
       RUN_UNIT=false
       shift
       ;;
-    --container|--user|--password|--rpm-cache-dir)
+    --container | --user | --password | --rpm-cache-dir)
       INTEGRATION_ARGS+=("$1" "$2")
       shift 2
       ;;
-    --keep-container|--rpm-cache|--with-reboot|--with-rdp-visual|--with-docker-run|--all|\
-    --skip-krdp|--skip-ssh|--skip-proxies|--skip-dev-tools|--skip-vscode|--skip-docker|--skip-gpu|--skip-limits)
+    --keep-container | --rpm-cache | --with-reboot | --with-rdp-visual | --with-docker-run | --all | \
+      --skip-krdp | --skip-ssh | --skip-proxies | --skip-dev-tools | --skip-vscode | --skip-docker | --skip-gpu | --skip-limits)
       INTEGRATION_ARGS+=("$1")
       shift
       ;;
@@ -69,7 +69,7 @@ while [[ $# -gt 0 ]]; do
       INTEGRATION_ARGS+=("$@")
       break
       ;;
-    -h|--help)
+    -h | --help)
       usage
       exit 0
       ;;

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# run_sourced intentionally passes single-quoted bash snippets to be evaluated in a subshell.
+# shellcheck disable=SC2016
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -248,7 +250,7 @@ section "SSH Authorized Keys Resolution"
 
 TMP_KEY_FILE="$(mktemp)"
 trap 'rm -f "$TMP_KEY_FILE"' EXIT
-cat <<'EOF' > "$TMP_KEY_FILE"
+cat <<'EOF' >"$TMP_KEY_FILE"
 # comment line
 
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOne user1@host
@@ -330,7 +332,7 @@ assert_contains "mamba package included in dev tools" "$SCRIPT_TEXT" "    mamba 
 assert_contains "nvtop installed when INSTALL_CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_CUDA" == true ]]; then'
 assert_contains "nvtop package installed via dnf" "$SCRIPT_TEXT" "dnf install -y nvtop"
 assert_contains "nvidia-container-toolkit installed for Docker when INSTALL_CUDA enabled" "$SCRIPT_TEXT" 'if [[ "$INSTALL_DOCKER" == true && "$INSTALL_CUDA" == true ]]; then'
-assert_not_contains "install_antigravity_app does not feed heredoc directly to retry_cmd" "$SCRIPT_TEXT" 'retry_cmd "Download and install Google Antigravity App" \'$'\n''    incus exec "$ct" -- bash -s <<'
+assert_contains "install_antigravity_app passes script via bash -c to retry_cmd" "$SCRIPT_TEXT" 'incus exec "$ct" -- bash -c "$install_script"'
 assert_contains "install_antigravity_cli uses set -euo pipefail" "$SCRIPT_TEXT" 'set -euo pipefail; tmp="$(mktemp)"'
 assert_not_contains "no unescaped tilde stripping bug (#~/)" "$SCRIPT_TEXT" '#~/}'
 assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ctk runtime configure --runtime=docker"
