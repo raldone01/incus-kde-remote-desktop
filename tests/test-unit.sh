@@ -371,6 +371,16 @@ assert_contains ".gitignore ignores .rpm-cache/" "$(cat "${REPO_ROOT}/.gitignore
 
 section "KDE Virtual Output Scale & Fractional Scale (KWin)"
 
+cleanup_kwin_test_dir() {
+  local dir="$1"
+  if [[ -d "${dir}/runtime/doc" ]]; then
+    fusermount3 -u "${dir}/runtime/doc" >/dev/null 2>&1 ||
+      fusermount -u "${dir}/runtime/doc" >/dev/null 2>&1 ||
+      umount "${dir}/runtime/doc" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$dir"
+}
+
 if ! command -v kwin_wayland >/dev/null 2>&1; then
   skip "KDE kwin_wayland scale tests" "'kwin_wayland' is not installed on host"
 elif ! command -v kscreen-doctor >/dev/null 2>&1; then
@@ -380,12 +390,48 @@ elif ! command -v dbus-run-session >/dev/null 2>&1; then
 elif ! command -v python3 >/dev/null 2>&1; then
   skip "KDE kwin_wayland scale tests" "'python3' is not installed on host"
 else
-  for test_scale in 1 1.25 1.5 1.75 2; do
-    KWIN_TEST_DIR="$(mktemp -d)"
-    KWIN_SAFE_SCALE="${test_scale//./_}"
-    KWIN_SOCK="test-kwin-scale-$$-${KWIN_SAFE_SCALE}"
-    run_sourced "render_kwin_output_config 3840 2160 '${test_scale}'" >"${KWIN_TEST_DIR}/kwinoutputconfig.json"
-    cat <<EOF >"${KWIN_TEST_DIR}/probe.sh"
+  # Preflight: verify this host environment can actually start a headless
+  # kwin_wayland --virtual session and query it via kscreen-doctor -j.
+  # Hosts running as root, over headless SSH, without EGL/DRM, or with an
+  # incompatible KWin build will skip cleanly here (the integration suite
+  # still runs these same tests inside the Fedora KDE container).
+  KWIN_PREFLIGHT_DIR="$(mktemp -d)"
+  mkdir -p "${KWIN_PREFLIGHT_DIR}/runtime" "${KWIN_PREFLIGHT_DIR}/config"
+  chmod 700 "${KWIN_PREFLIGHT_DIR}/runtime"
+  KWIN_PREFLIGHT_SOCK="test-kwin-preflight-$$"
+  cat <<EOF >"${KWIN_PREFLIGHT_DIR}/probe.sh"
+#!/usr/bin/env bash
+for _ in \$(seq 1 30); do
+  if WAYLAND_DISPLAY='${KWIN_PREFLIGHT_SOCK}' kscreen-doctor -j >'${KWIN_PREFLIGHT_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_PREFLIGHT_DIR}/kscreen.json'; then
+    exit 0
+  fi
+  sleep 0.1
+done
+exit 1
+EOF
+  chmod +x "${KWIN_PREFLIGHT_DIR}/probe.sh"
+  env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM \
+    XDG_RUNTIME_DIR="${KWIN_PREFLIGHT_DIR}/runtime" \
+    XDG_CONFIG_HOME="${KWIN_PREFLIGHT_DIR}/config" \
+    timeout 15 dbus-run-session -- kwin_wayland \
+    --virtual --width 1920 --height 1080 \
+    --socket "${KWIN_PREFLIGHT_SOCK}" --no-lockscreen \
+    --exit-with-session "${KWIN_PREFLIGHT_DIR}/probe.sh" >"${KWIN_PREFLIGHT_DIR}/kwin.log" 2>&1 || true
+
+  if [[ ! -s "${KWIN_PREFLIGHT_DIR}/kscreen.json" ]] || ! grep -q '"outputs"' "${KWIN_PREFLIGHT_DIR}/kscreen.json"; then
+    KWIN_PREFLIGHT_ERR="$(head -n 1 "${KWIN_PREFLIGHT_DIR}/kwin.log" 2>/dev/null | tr -d '\r' || true)"
+    cleanup_kwin_test_dir "${KWIN_PREFLIGHT_DIR}"
+    skip "KDE kwin_wayland scale tests" "host kwin_wayland --virtual / kscreen-doctor unavailable${KWIN_PREFLIGHT_ERR:+ (${KWIN_PREFLIGHT_ERR})}"
+  else
+    cleanup_kwin_test_dir "${KWIN_PREFLIGHT_DIR}"
+    for test_scale in 1 1.25 1.5 1.75 2; do
+      KWIN_TEST_DIR="$(mktemp -d)"
+      mkdir -p "${KWIN_TEST_DIR}/runtime" "${KWIN_TEST_DIR}/config"
+      chmod 700 "${KWIN_TEST_DIR}/runtime"
+      KWIN_SAFE_SCALE="${test_scale//./_}"
+      KWIN_SOCK="test-kwin-scale-$$-${KWIN_SAFE_SCALE}"
+      run_sourced "render_kwin_output_config 3840 2160 '${test_scale}'" >"${KWIN_TEST_DIR}/config/kwinoutputconfig.json"
+      cat <<EOF >"${KWIN_TEST_DIR}/probe.sh"
 #!/usr/bin/env bash
 for _ in \$(seq 1 30); do
   if WAYLAND_DISPLAY='${KWIN_SOCK}' kscreen-doctor -j >'${KWIN_TEST_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_TEST_DIR}/kscreen.json'; then
@@ -395,16 +441,18 @@ for _ in \$(seq 1 30); do
 done
 exit 1
 EOF
-    chmod +x "${KWIN_TEST_DIR}/probe.sh"
-    env -u WAYLAND_DISPLAY -u DISPLAY XDG_CONFIG_HOME="${KWIN_TEST_DIR}" \
-      timeout 20 dbus-run-session -- kwin_wayland \
-      --virtual --width 3840 --height 2160 \
-      --socket "${KWIN_SOCK}" --no-lockscreen \
-      --exit-with-session "${KWIN_TEST_DIR}/probe.sh" >/dev/null 2>&1 || true
+      chmod +x "${KWIN_TEST_DIR}/probe.sh"
+      env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM \
+        XDG_RUNTIME_DIR="${KWIN_TEST_DIR}/runtime" \
+        XDG_CONFIG_HOME="${KWIN_TEST_DIR}/config" \
+        timeout 20 dbus-run-session -- kwin_wayland \
+        --virtual --width 3840 --height 2160 \
+        --socket "${KWIN_SOCK}" --no-lockscreen \
+        --exit-with-session "${KWIN_TEST_DIR}/probe.sh" >/dev/null 2>&1 || true
 
-    if [[ -s "${KWIN_TEST_DIR}/kscreen.json" ]]; then
-      KWIN_CHECK="$(
-        python3 - "${KWIN_TEST_DIR}/kscreen.json" "${test_scale}" <<'PYEOF'
+      if [[ -s "${KWIN_TEST_DIR}/kscreen.json" ]]; then
+        KWIN_CHECK="$(
+          python3 - "${KWIN_TEST_DIR}/kscreen.json" "${test_scale}" <<'PYEOF'
 import json, sys
 with open(sys.argv[1]) as f:
     data = json.load(f)
@@ -425,17 +473,18 @@ ok = (
 status = "OK" if ok else "MISMATCH"
 print(f"{status}|mode={mode_size['width']}x{mode_size['height']}|scale={actual_scale}|logical={logical['width']}x{logical['height']}|expected_logical={exp_w}x{exp_h}")
 PYEOF
-      )"
-      if [[ "$KWIN_CHECK" == OK\|* ]]; then
-        pass "KDE kwin_wayland accepts scale ${test_scale} (${KWIN_CHECK#OK|})"
+        )"
+        if [[ "$KWIN_CHECK" == OK\|* ]]; then
+          pass "KDE kwin_wayland accepts scale ${test_scale} (${KWIN_CHECK#OK|})"
+        else
+          fail "KDE kwin_wayland accepts scale ${test_scale}" "$KWIN_CHECK"
+        fi
       else
-        fail "KDE kwin_wayland accepts scale ${test_scale}" "$KWIN_CHECK"
+        fail "KDE kwin_wayland accepts scale ${test_scale}" "kscreen-doctor -j did not produce output"
       fi
-    else
-      fail "KDE kwin_wayland accepts scale ${test_scale}" "kscreen-doctor -j did not produce output"
-    fi
-    rm -rf "${KWIN_TEST_DIR}"
-  done
+      cleanup_kwin_test_dir "${KWIN_TEST_DIR}"
+    done
+  fi
 fi
 
 section "Test Helpers"

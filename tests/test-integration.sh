@@ -269,6 +269,88 @@ else
   # shellcheck disable=SC2016
   KSCREEN_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 kscreen-doctor -j' 2>/dev/null || true)"
   assert_contains "kscreen-doctor reports active Virtual-0 output" "$KSCREEN_OUT" '"name": "Virtual-0"'
+
+  # Verify KDE inside the container accepts integer and fractional scales via
+  # render_kwin_output_config() in isolated kwin_wayland --virtual sessions
+  # (completely independent of host KDE availability).
+  TARGET_UID="$(ct_exec id -u "$TARGET_USER" 2>/dev/null || true)"
+  TARGET_GID="$(ct_exec id -g "$TARGET_USER" 2>/dev/null || true)"
+  for test_scale in 1 1.25 1.5 1.75 2; do
+    KWIN_CFG_JSON="$(render_kwin_output_config 3840 2160 "$test_scale")"
+    KWIN_CT_CHECK="$(
+      incus exec "$TARGET_CONTAINER" \
+        --user "$TARGET_UID" --group "$TARGET_GID" \
+        --env "HOME=/home/${TARGET_USER}" \
+        --env "TEST_SCALE=${test_scale}" \
+        --env "KWIN_CFG_JSON=${KWIN_CFG_JSON}" \
+        -- bash -s <<'CT_KWIN_EOF'
+set -euo pipefail
+TMP_DIR="$(mktemp -d)"
+cleanup_tmp() {
+  if [[ -d "${TMP_DIR}/runtime/doc" ]]; then
+    fusermount3 -u "${TMP_DIR}/runtime/doc" >/dev/null 2>&1 ||
+      fusermount -u "${TMP_DIR}/runtime/doc" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup_tmp EXIT
+mkdir -p "${TMP_DIR}/runtime" "${TMP_DIR}/config"
+chmod 700 "${TMP_DIR}/runtime"
+printf '%s\n' "$KWIN_CFG_JSON" >"${TMP_DIR}/config/kwinoutputconfig.json"
+SOCK="test-kwin-scale-$$-${TEST_SCALE//./_}"
+cat <<EOF >"${TMP_DIR}/probe.sh"
+#!/usr/bin/env bash
+for _ in \$(seq 1 40); do
+  if WAYLAND_DISPLAY='${SOCK}' kscreen-doctor -j >'${TMP_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${TMP_DIR}/kscreen.json'; then
+    exit 0
+  fi
+  sleep 0.1
+done
+exit 1
+EOF
+chmod +x "${TMP_DIR}/probe.sh"
+env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM \
+  XDG_RUNTIME_DIR="${TMP_DIR}/runtime" \
+  XDG_CONFIG_HOME="${TMP_DIR}/config" \
+  timeout 25 dbus-run-session -- kwin_wayland \
+  --virtual --width 3840 --height 2160 \
+  --socket "${SOCK}" --no-lockscreen \
+  --exit-with-session "${TMP_DIR}/probe.sh" >/dev/null 2>&1 || true
+
+if [[ ! -s "${TMP_DIR}/kscreen.json" ]]; then
+  echo "NO_OUTPUT"
+  exit 0
+fi
+
+python3 - "${TMP_DIR}/kscreen.json" "${TEST_SCALE}" <<'PYEOF'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+expected_scale = float(sys.argv[2])
+out = data["outputs"][0]
+actual_scale = float(out["scale"])
+mode_size = out["modes"][0]["size"]
+logical = data["screen"]["currentSize"]
+exp_w = round(3840 / expected_scale)
+exp_h = round(2160 / expected_scale)
+ok = (
+    mode_size["width"] == 3840
+    and mode_size["height"] == 2160
+    and abs(actual_scale - expected_scale) < 1e-4
+    and abs(logical["width"] - exp_w) <= 1
+    and abs(logical["height"] - exp_h) <= 1
+)
+status = "OK" if ok else "MISMATCH"
+print(f"{status}|mode={mode_size['width']}x{mode_size['height']}|scale={actual_scale}|logical={logical['width']}x{logical['height']}|expected_logical={exp_w}x{exp_h}")
+PYEOF
+CT_KWIN_EOF
+    )"
+    if [[ "$KWIN_CT_CHECK" == OK\|* ]]; then
+      pass "container KDE kwin_wayland accepts scale ${test_scale} (${KWIN_CT_CHECK#OK|})"
+    else
+      fail "container KDE kwin_wayland accepts scale ${test_scale}" "${KWIN_CT_CHECK:-kscreen-doctor -j did not produce output}"
+    fi
+  done
 fi
 
 # ---------------------------------------------------------------------------
