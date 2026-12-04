@@ -355,8 +355,8 @@ resolve_gpu_specs() {
 render_node_has_vaapi_codec() {
   local rn="$1"
   command -v vainfo >/dev/null 2>&1 || return 1
-  vainfo --display drm --device "$rn" 2>/dev/null \
-    | grep -qE 'VAEntrypointEncSlice|VAEntrypointEncSliceLP|VAEntrypointVLD'
+  grep -qE 'VAEntrypointEncSlice|VAEntrypointEncSliceLP|VAEntrypointVLD' \
+    <<< "$(vainfo --display drm --device "$rn" 2>/dev/null || true)"
 }
 
 register_vaapi_vendor() {

@@ -187,7 +187,7 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
     PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
   fi
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
-  if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo 2>/dev/null | grep -q 'VK_KHR_video_encode_h264'; then
+  if command -v vulkaninfo >/dev/null 2>&1 && grep -q 'VK_KHR_video_encode_h264' <<< "$(vulkaninfo 2>/dev/null || true)"; then
     PROVISION_CMD+=(--workaround-kpipewire-vulkan)
   fi
   # <<< END WORKAROUND: kpipewire-vulkan
@@ -478,7 +478,7 @@ if [[ "$SKIP_GPU" == true ]]; then
   skip "GPU, Vulkan, VA-API & NVIDIA/CUDA checks" "skipped by flag (--skip-gpu)"
 else
   if [[ -d /dev/dri ]] && compgen -G "/dev/dri/renderD*" >/dev/null; then
-    if command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo --summary 2>/dev/null | grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU'; then
+    if command -v vulkaninfo >/dev/null 2>&1 && grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<< "$(vulkaninfo --summary 2>/dev/null || true)"; then
       VULKAN_OUT="$(ct_user_exec 'vulkaninfo --summary' 2>/dev/null || true)"
       if grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<< "$VULKAN_OUT"; then
         pass "hardware Vulkan GPU visible inside container"
@@ -572,7 +572,7 @@ else
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   host_has_vulkan_video_encode() {
     command -v vulkaninfo >/dev/null 2>&1 || return 1
-    vulkaninfo 2>/dev/null | grep -q 'VK_KHR_video_encode_h264'
+    grep -q 'VK_KHR_video_encode_h264' <<< "$(vulkaninfo 2>/dev/null || true)"
   }
 
   KPW_LIB_PATH="$(ct_exec bash -c "ldconfig -p | awk '/libKPipeWireRecord\\.so\\.6 /{print \$NF; exit}'" 2>/dev/null || true)"
