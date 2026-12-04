@@ -106,7 +106,7 @@ Options:
                                   launcher) and CLI (agy) (default: --no-antigravity)
       --workaround-incus-4543 / --no-workaround-incus-4543
                                   Force-enable / disable lxc/incus#4543 workaround (default: auto —
-                                  enabled for NVIDIA containers on Incus > 7.7.0 and < 7.8)
+                                  enabled for NVIDIA containers on Incus >= 7.7.0 and < 7.8)
       --workaround-kpipewire-vulkan / --no-workaround-kpipewire-vulkan
                                   Build and install / skip kpipewire from the vulkan-video-encoding
                                   branch (raldone01/kpipewire) into /usr/local/lib64 for Vulkan Video
@@ -590,7 +590,7 @@ attach_nvidia_graphics_manifests() {
 
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
 # Remove these functions (along with WORKAROUND_INCUS_4543 option/flag/call site)
-# once no supported host runs an affected Incus version (> 7.7.0 and < 7.8).
+# once no supported host runs an affected Incus version (>= 7.7.0 and < 7.8).
 get_host_incus_version() {
   command -v incus >/dev/null 2>&1 || return 1
   local out ver=""
@@ -598,6 +598,9 @@ get_host_incus_version() {
   ver="$(awk -F': *' '/^Server version:/ {print $2; exit}' <<< "$out")"
   if [[ -z "$ver" ]]; then
     ver="$(awk -F': *' '/^Client version:/ {print $2; exit}' <<< "$out")"
+  fi
+  if [[ -z "$ver" ]]; then
+    ver="$(incus --version 2>/dev/null | head -n 1 || true)"
   fi
   [[ -n "$ver" ]] || return 1
   printf '%s\n' "$ver"
@@ -608,16 +611,15 @@ incus_version_affected_by_4543() {
   if [[ -z "$raw" ]]; then
     raw="$(get_host_incus_version)" || return 1
   fi
-  local major minor patch
-  if [[ "$raw" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
+  local major minor
+  if [[ "$raw" =~ ^([0-9]+)\.([0-9]+)(\.[0-9]+)? ]]; then
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
-    patch="${BASH_REMATCH[4]:-0}"
   else
     return 1
   fi
-  # Affected range: > 7.7.0 and < 7.8 (i.e. 7.7.x where x > 0)
-  (( 10#$major == 7 && 10#$minor == 7 && 10#$patch > 0 ))
+  # Affected range: >= 7.7.0 and < 7.8 (i.e. 7.7 / 7.7.x)
+  (( 10#$major == 7 && 10#$minor == 7 ))
 }
 
 apply_incus_issue_4543_workaround() {
@@ -636,11 +638,11 @@ apply_incus_issue_4543_workaround() {
 
   local incus_ver=""
   if [[ "$WORKAROUND_INCUS_4543" == auto ]]; then
-    incus_ver="$(get_host_incus_version 2>/dev/null || true)"
+    incus_ver="${WORKAROUND_INCUS_4543_AUTO_VER:-$(get_host_incus_version 2>/dev/null || true)}"
     if [[ -z "$incus_ver" ]] || ! incus_version_affected_by_4543 "$incus_ver"; then
       return 0
     fi
-    log "Detected Incus ${incus_ver} (> 7.7.0 and < 7.8) with NVIDIA runtime; automatically applying workaround for https://github.com/lxc/incus/issues/4543 (pass --no-workaround-incus-4543 to opt out)."
+    log "Detected Incus ${incus_ver} (>= 7.7.0 and < 7.8) with NVIDIA runtime; automatically applying workaround for https://github.com/lxc/incus/issues/4543 (pass --no-workaround-incus-4543 to opt out)."
   else
     log "Applying workaround for https://github.com/lxc/incus/issues/4543 (attaching dynamic unix-char devices for NVIDIA non-card nodes)..."
   fi

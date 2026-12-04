@@ -99,6 +99,10 @@ assert_eq "--workaround-incus-4543 force-enables workaround" \
   "true" \
   "$(run_sourced 'parse_args --workaround-incus-4543; printf "%s" "$WORKAROUND_INCUS_4543"')"
 
+assert_succeeds "incus_version_affected_by_4543 matches 7.7" \
+  run_sourced 'incus_version_affected_by_4543 7.7'
+assert_succeeds "incus_version_affected_by_4543 matches 7.7.0" \
+  run_sourced 'incus_version_affected_by_4543 7.7.0'
 assert_succeeds "incus_version_affected_by_4543 matches 7.7.1" \
   run_sourced 'incus_version_affected_by_4543 7.7.1'
 assert_succeeds "incus_version_affected_by_4543 matches 7.7.2" \
@@ -107,10 +111,6 @@ assert_succeeds "incus_version_affected_by_4543 matches 7.7.10" \
   run_sourced 'incus_version_affected_by_4543 7.7.10'
 assert_succeeds "incus_version_affected_by_4543 matches 7.7.1-rc1" \
   run_sourced 'incus_version_affected_by_4543 7.7.1-rc1'
-assert_fails "incus_version_affected_by_4543 rejects 7.7.0" \
-  run_sourced 'incus_version_affected_by_4543 7.7.0'
-assert_fails "incus_version_affected_by_4543 rejects 7.7" \
-  run_sourced 'incus_version_affected_by_4543 7.7'
 assert_fails "incus_version_affected_by_4543 rejects 7.8" \
   run_sourced 'incus_version_affected_by_4543 7.8'
 assert_fails "incus_version_affected_by_4543 rejects 7.8.0" \

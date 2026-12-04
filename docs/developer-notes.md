@@ -122,7 +122,7 @@ incus exec <container> -- su - <username> -c \
 
 ## Removing the `lxc/incus#4543` Workaround Later
 
-All code for the [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `> 7.7.0` and `< 7.8`, opt-out via `--no-workaround-incus-4543`) in `setup-fedora-kde-rdp.sh` is fenced between `# >>> BEGIN WORKAROUND: lxc/incus#4543` and `# <<< END WORKAROUND: lxc/incus#4543` markers (default variables, CLI flag cases, version check + `apply_incus_issue_4543_workaround()`, and call site).
+All code for the [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `>= 7.7.0` and `< 7.8`, opt-out via `--no-workaround-incus-4543`) in `setup-fedora-kde-rdp.sh` is fenced between `# >>> BEGIN WORKAROUND: lxc/incus#4543` and `# <<< END WORKAROUND: lxc/incus#4543` markers (default variables, CLI flag cases, version check + `apply_incus_issue_4543_workaround()`, and call site).
 
 Once no supported host runs an affected Incus version:
 
