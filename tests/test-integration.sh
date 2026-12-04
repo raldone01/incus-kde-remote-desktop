@@ -632,10 +632,19 @@ else
               --timeout 20
 
           KRDP_VK_LOG="$(ct_user_exec "XDG_RUNTIME_DIR=/run/user/\$(id -u) journalctl --user -u app-org.kde.krdpserver.service --since '${VK_LOG_SINCE}' --no-pager" 2>/dev/null || true)"
+          VK_FAIL_BEFORE="$FAIL_COUNT"
           assert_contains "KRdp detects Vulkan Video encoding on GPU" "$KRDP_VK_LOG" "Vulkan Video encoding available on"
           assert_contains "KRdp initializes VulkanVideoEncoder (h264_vulkan)" "$KRDP_VK_LOG" "Trying DRM frames sw_format for Vulkan:"
+          assert_not_contains "KRdp initializes Vulkan conversion filter without error" "$KRDP_VK_LOG" "Failed to init Vulkan conversion filter"
+          assert_not_contains "KRdp configures Vulkan filter graph without error" "$KRDP_VK_LOG" "Failed configuring Vulkan filter graph"
+          assert_not_contains "KRdp creates Vulkan hardware device context without error" "$KRDP_VK_LOG" "Failed to create Vulkan hardware device context"
           assert_not_contains "KRdp opens h264_vulkan codec without error" "$KRDP_VK_LOG" "Could not open h264_vulkan codec"
+          assert_not_contains "KRdp does not fall back to software libopenh264" "$KRDP_VK_LOG" "libopenh264"
+          assert_not_contains "KRdp does not fall back to software libx264" "$KRDP_VK_LOG" "libx264"
           assert_not_contains "KRdp encoder creation succeeds" "$KRDP_VK_LOG" "No encoder could be created"
+          if (( FAIL_COUNT > VK_FAIL_BEFORE )) && [[ -n "$KRDP_VK_LOG" ]]; then
+            printf '  [diag] KRdp Vulkan Video journal:\n%s\n' "$KRDP_VK_LOG"
+          fi
 
           # Restore default krdpserver environment
           ct_user_exec "
