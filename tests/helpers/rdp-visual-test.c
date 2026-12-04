@@ -566,7 +566,7 @@ int main(int argc, char **argv)
             if (vctx->gfx) {
                 if (vctx->gfx_connected_at == 0.0) {
                     vctx->gfx_connected_at = now_sec();
-                } else if (now_sec() - vctx->gfx_connected_at >= 3.0) {
+                } else if (now_sec() - vctx->gfx_connected_at >= 8.0) {
                     vctx->stage = STAGE_DONE;
                 }
             }
