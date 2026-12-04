@@ -1819,6 +1819,11 @@ main() {
     glx-utils \
     ffmpeg-free \
     plasma-systemsettings \
+    plasma-discover \
+    plasma-discover-packagekit \
+    plasma-discover-flatpak \
+    plasma-discover-kns \
+    fedora-appstream-metadata \
     kscreen \
     konsole \
     dolphin \
