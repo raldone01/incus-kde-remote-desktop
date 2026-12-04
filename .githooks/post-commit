@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Post-commit hook: verify lint passes on the committed tree and fail loudly if not.
+# Note: Git does not abort a commit on post-commit failure; pre-commit enforces blocking before commit.
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if ! ./lint.sh --check; then
+  printf '[post-commit] ERROR: ./lint.sh --check failed after commit! Fix lint/formatting and amend the commit.\n' >&2
+  exit 1
+fi

@@ -65,6 +65,7 @@ Internal architecture, verification commands, service management, and maintenanc
 - **Test Suite (`tests/`):**
   - `setup-fedora-kde-rdp.sh` is sourceable (`main "$@"` is guarded by `[[ "${BASH_SOURCE[0]}" == "$0" ]]`), so unit tests directly `source` it to exercise `parse_args`, `validate_inputs`, `normalize_pci_addr`, `resolve_authorized_keys`, `resolve_gpu_specs`, and `resolve_vaapi_support`.
   - Run `./tests/run-tests.sh` (or `--unit-only`, `--integration-only --container <name>`).
+  - **Git hooks (`.githooks/`):** Enable with `git config core.hooksPath .githooks`. `.githooks/pre-commit` runs `./lint.sh --check` and `./tests/run-tests.sh --unit-only` to block unformatted or failing commits; `.githooks/post-commit` runs `./lint.sh --check` and exits non-zero if lint fails.
   - Slow/heavy integration tests are opt-in: `--with-rdp-visual` (launches `tests/helpers/quadrant-test.qml` fullscreen in Plasma and verifies live 4-quadrant color switching + `RDPEDISP` dynamic resize `1280x720 -> 1600x900` via headless `libfreerdp3` client `tests/helpers/rdp-visual-test.c`; requires `freerdp-devel` on host), `--with-reboot` (boot persistence across `incus restart`), `--with-docker-run` (`docker run --rm hello-world`), or `--all`.
   - Integration groups can be opted out for faster targeted runs via `--skip-krdp`, `--skip-ssh`, `--skip-proxies`, `--skip-dev-tools`, `--skip-vscode`, `--skip-docker`, and `--skip-gpu`. Any test whose host prerequisite is unavailable is automatically skipped with an explicit reason.
 

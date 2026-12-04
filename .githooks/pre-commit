@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pre-commit hook: block commits with formatting/lint errors or failing quick unit tests.
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+printf '[pre-commit] Running lint & formatting checks (./lint.sh --check)...\n'
+if ! ./lint.sh --check; then
+  printf '[pre-commit] Commit blocked: lint/formatting failed. Run ./lint.sh --format and stage the changes.\n' >&2
+  exit 1
+fi
+
+printf '[pre-commit] Running quick unit tests (./tests/run-tests.sh --unit-only)...\n'
+if ! ./tests/run-tests.sh --unit-only; then
+  printf '[pre-commit] Commit blocked: quick unit tests failed.\n' >&2
+  exit 1
+fi
