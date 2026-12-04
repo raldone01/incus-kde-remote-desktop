@@ -5,7 +5,7 @@ Internal architecture, verification commands, service management, and maintenanc
 ## Architecture Overview
 
 - **Headless KDE Plasma 6 Wayland:**
-  - `kwin_wayland_wrapper` is overridden via `~/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf` to run `--xwayland --virtual --width <W> --height <H> --scale <S> --no-lockscreen`.
+  - `kwin_wayland_wrapper` is overridden via `~/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf` to run `--xwayland --virtual --width <W> --height <H> --no-lockscreen`, and `~/.config/kwinoutputconfig.json` is pre-seeded with the requested integer or fractional `scale` (`--scale` is intentionally not passed to `kwin_wayland --virtual` because KWin multiplies the virtual output's physical pixel size by `--scale` while leaving output scale at `1`).
   - `plasma-headless-session.service` runs `/usr/bin/startplasma-wayland` under a lingering systemd user manager (`loginctl enable-linger <username>`), so the desktop boots automatically when the container starts.
   - Screen locking (`kscreenlockerrc`), idle dimming/suspend (`powerdevilrc`), and KWallet prompts (`kwalletrc`) are disabled for unattended sessions.
   - A one-time Plasma startup update script at `/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/99-disable-floating-panels.js` disables floating panels and floating applets (`Floating: Disabled`) on first login without overriding future user changes.

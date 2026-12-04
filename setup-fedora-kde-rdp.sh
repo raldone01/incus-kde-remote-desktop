@@ -1223,8 +1223,8 @@ validate_inputs() {
     err "--proxy-rdp-host-port and --proxy-ssh-host-port must be different ports (both set to '${PROXY_RDP_HOST_PORT}')."
   fi
 
-  [[ "$SCALE" =~ ^[0-9]+(\.[0-9]+)?$ ]] ||
-    err "Invalid scale factor '$SCALE'."
+  [[ "$SCALE" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)$ ]] ||
+    err "Invalid scale factor '$SCALE'. Must be a positive number (e.g. 1, 1.25, 1.5, 2)."
 
   if [[ -n "$CPU_LIMIT" ]]; then
     if [[ "$CPU_LIMIT" =~ ^[0-9]+$ ]]; then
@@ -1270,6 +1270,52 @@ validate_inputs() {
       fi
       ;;
   esac
+}
+
+render_kwin_output_config() {
+  local width="$1" height="$2" scale="$3"
+  cat <<EOF
+[
+    {
+        "data": [
+            {
+                "connectorName": "Virtual-0",
+                "mode": {
+                    "basic": {
+                        "height": ${height},
+                        "refreshRate": 60000,
+                        "width": ${width}
+                    },
+                    "flags": 1
+                },
+                "scale": ${scale},
+                "uuid": "00000000-0000-0000-0000-000000000000"
+            }
+        ],
+        "name": "outputs"
+    },
+    {
+        "data": [
+            {
+                "lidClosed": false,
+                "outputs": [
+                    {
+                        "enabled": true,
+                        "outputIndex": 0,
+                        "position": {
+                            "x": 0,
+                            "y": 0
+                        },
+                        "priority": 1,
+                        "replicationSource": ""
+                    }
+                ]
+            }
+        ],
+        "name": "setups"
+    }
+]
+EOF
 }
 
 resolve_effective_options() {
@@ -1844,6 +1890,8 @@ REMOTE_EOF
   incus file push "$TMP_AUTH_KEYS_FILE" "${CONTAINER_NAME}/home/${USERNAME}/.ssh/authorized_keys" --mode=0600
   rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
 
+  KWIN_OUTPUT_CONFIG_JSON="$(render_kwin_output_config "$WIDTH" "$HEIGHT" "$SCALE")"
+
   log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), hardened sshd, and Docker services..."
   incus exec "$CONTAINER_NAME" -- env \
     CONTAINER_NAME="$CONTAINER_NAME" \
@@ -1851,6 +1899,7 @@ REMOTE_EOF
     WIDTH="$WIDTH" \
     HEIGHT="$HEIGHT" \
     SCALE="$SCALE" \
+    KWIN_OUTPUT_CONFIG_JSON="$KWIN_OUTPUT_CONFIG_JSON" \
     INSTALL_DOCKER="$INSTALL_DOCKER" \
     INSTALL_CUDA="$INSTALL_CUDA" \
     INSTALL_DEV_TOOLS="$INSTALL_DEV_TOOLS" \
@@ -1990,12 +2039,18 @@ Version=4
 HiddenFilesShown=true
 EOF
 
-# Configure KWin Wayland to run with a virtual framebuffer at the requested resolution
+# Configure KWin Wayland to run with a virtual framebuffer at the requested physical resolution.
+# Do NOT pass --scale to kwin_wayland --virtual: KWin multiplies the virtual output's physical
+# pixel dimensions by --scale while leaving the output scale at 1. Instead, pre-seed
+# kwinoutputconfig.json so KWin applies the requested integer/fractional scale natively on
+# first boot (and preserves any later changes made in System Settings).
 cat <<EOF > "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf"
 [Service]
 ExecStart=
-ExecStart=/usr/bin/kwin_wayland_wrapper --xwayland --virtual --width ${WIDTH} --height ${HEIGHT} --scale ${SCALE} --no-lockscreen
+ExecStart=/usr/bin/kwin_wayland_wrapper --xwayland --virtual --width ${WIDTH} --height ${HEIGHT} --no-lockscreen
 EOF
+
+printf '%s\n' "$KWIN_OUTPUT_CONFIG_JSON" > "/home/${USERNAME}/.config/kwinoutputconfig.json"
 
 # Systemd user service that starts the KDE Plasma Wayland session on container boot
 cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/plasma-headless-session.service"

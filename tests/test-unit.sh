@@ -178,8 +178,24 @@ assert_fails "validate_inputs rejects invalid username" \
   run_sourced 'parse_args -u InvalidUser; validate_inputs'
 assert_fails "validate_inputs rejects invalid container name" \
   run_sourced 'parse_args -n -bad-name; validate_inputs'
-assert_fails "validate_inputs rejects invalid scale" \
+assert_succeeds "validate_inputs accepts integer scales (1, 2, 3)" \
+  run_sourced 'for s in 1 2 3; do parse_args -s "$s"; validate_inputs; done'
+assert_succeeds "validate_inputs accepts fractional scales (0.5, 1.25, 1.5, 1.75, 2.5)" \
+  run_sourced 'for s in 0.5 1.25 1.5 1.75 2.5; do parse_args -s "$s"; validate_inputs; done'
+assert_fails "validate_inputs rejects non-numeric scale" \
   run_sourced 'parse_args -s abc; validate_inputs'
+assert_fails "validate_inputs rejects zero scale (0)" \
+  run_sourced 'parse_args -s 0; validate_inputs'
+assert_fails "validate_inputs rejects zero fractional scale (0.0)" \
+  run_sourced 'parse_args -s 0.0; validate_inputs'
+assert_fails "validate_inputs rejects negative scale (-1.5)" \
+  run_sourced 'parse_args -s -1.5; validate_inputs'
+assert_fails "validate_inputs rejects leading-zero scale (01.5)" \
+  run_sourced 'parse_args -s 01.5; validate_inputs'
+assert_fails "validate_inputs rejects trailing-dot scale (1.)" \
+  run_sourced 'parse_args -s 1.; validate_inputs'
+assert_fails "validate_inputs rejects leading-dot scale (.5)" \
+  run_sourced 'parse_args -s .5; validate_inputs'
 assert_fails "validate_inputs rejects out-of-range RDP proxy port" \
   run_sourced 'parse_args --proxy-rdp-host-port 70000; validate_inputs'
 assert_fails "validate_inputs rejects out-of-range SSH proxy port" \
@@ -348,7 +364,79 @@ assert_contains "egress-only ACL blocks IPv6 link-local fe80::/10" "$SCRIPT_TEXT
 assert_contains "attach_rpm_cache function present" "$SCRIPT_TEXT" "attach_rpm_cache()"
 assert_contains "detach_rpm_cache function present" "$SCRIPT_TEXT" "detach_rpm_cache()"
 assert_contains "DNF5 keepcache enabled for RPM cache" "$SCRIPT_TEXT" "keepcache=True"
+assert_contains "render_kwin_output_config function present" "$SCRIPT_TEXT" "render_kwin_output_config()"
+assert_contains "pre-seeds kwinoutputconfig.json for virtual display scaling" "$SCRIPT_TEXT" "/.config/kwinoutputconfig.json"
+assert_not_contains "kwin_wayland_wrapper --virtual does not pass --scale" "$SCRIPT_TEXT" "kwin_wayland_wrapper --xwayland --virtual --width \${WIDTH} --height \${HEIGHT} --scale"
 assert_contains ".gitignore ignores .rpm-cache/" "$(cat "${REPO_ROOT}/.gitignore" 2>/dev/null || true)" ".rpm-cache/"
+
+section "KDE Virtual Output Scale & Fractional Scale (KWin)"
+
+if ! command -v kwin_wayland >/dev/null 2>&1; then
+  skip "KDE kwin_wayland scale tests" "'kwin_wayland' is not installed on host"
+elif ! command -v kscreen-doctor >/dev/null 2>&1; then
+  skip "KDE kwin_wayland scale tests" "'kscreen-doctor' is not installed on host"
+elif ! command -v dbus-run-session >/dev/null 2>&1; then
+  skip "KDE kwin_wayland scale tests" "'dbus-run-session' is not installed on host"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip "KDE kwin_wayland scale tests" "'python3' is not installed on host"
+else
+  for test_scale in 1 1.25 1.5 1.75 2; do
+    KWIN_TEST_DIR="$(mktemp -d)"
+    KWIN_SAFE_SCALE="${test_scale//./_}"
+    KWIN_SOCK="test-kwin-scale-$$-${KWIN_SAFE_SCALE}"
+    run_sourced "render_kwin_output_config 3840 2160 '${test_scale}'" >"${KWIN_TEST_DIR}/kwinoutputconfig.json"
+    cat <<EOF >"${KWIN_TEST_DIR}/probe.sh"
+#!/usr/bin/env bash
+for _ in \$(seq 1 30); do
+  if WAYLAND_DISPLAY='${KWIN_SOCK}' kscreen-doctor -j >'${KWIN_TEST_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_TEST_DIR}/kscreen.json'; then
+    exit 0
+  fi
+  sleep 0.1
+done
+exit 1
+EOF
+    chmod +x "${KWIN_TEST_DIR}/probe.sh"
+    env -u WAYLAND_DISPLAY -u DISPLAY XDG_CONFIG_HOME="${KWIN_TEST_DIR}" \
+      timeout 20 dbus-run-session -- kwin_wayland \
+      --virtual --width 3840 --height 2160 \
+      --socket "${KWIN_SOCK}" --no-lockscreen \
+      --exit-with-session "${KWIN_TEST_DIR}/probe.sh" >/dev/null 2>&1 || true
+
+    if [[ -s "${KWIN_TEST_DIR}/kscreen.json" ]]; then
+      KWIN_CHECK="$(
+        python3 - "${KWIN_TEST_DIR}/kscreen.json" "${test_scale}" <<'PYEOF'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+expected_scale = float(sys.argv[2])
+out = data["outputs"][0]
+actual_scale = float(out["scale"])
+mode_size = out["modes"][0]["size"]
+logical = data["screen"]["currentSize"]
+exp_w = round(3840 / expected_scale)
+exp_h = round(2160 / expected_scale)
+ok = (
+    mode_size["width"] == 3840
+    and mode_size["height"] == 2160
+    and abs(actual_scale - expected_scale) < 1e-4
+    and abs(logical["width"] - exp_w) <= 1
+    and abs(logical["height"] - exp_h) <= 1
+)
+status = "OK" if ok else "MISMATCH"
+print(f"{status}|mode={mode_size['width']}x{mode_size['height']}|scale={actual_scale}|logical={logical['width']}x{logical['height']}|expected_logical={exp_w}x{exp_h}")
+PYEOF
+      )"
+      if [[ "$KWIN_CHECK" == OK\|* ]]; then
+        pass "KDE kwin_wayland accepts scale ${test_scale} (${KWIN_CHECK#OK|})"
+      else
+        fail "KDE kwin_wayland accepts scale ${test_scale}" "$KWIN_CHECK"
+      fi
+    else
+      fail "KDE kwin_wayland accepts scale ${test_scale}" "kscreen-doctor -j did not produce output"
+    fi
+    rm -rf "${KWIN_TEST_DIR}"
+  done
+fi
 
 section "Test Helpers"
 

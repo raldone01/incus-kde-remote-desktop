@@ -262,6 +262,13 @@ else
   # shellcheck disable=SC2016
   PERM_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore Lookup ss kde-authorized remote-desktop' 2>/dev/null || true)"
   assert_contains "org.kde.krdpserver pre-authorized in portal PermissionStore" "$PERM_OUT" "org.kde.krdpserver"
+
+  assert_succeeds "kwinoutputconfig.json exists for user" \
+    ct_exec test -f "/home/${TARGET_USER}/.config/kwinoutputconfig.json"
+
+  # shellcheck disable=SC2016
+  KSCREEN_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 kscreen-doctor -j' 2>/dev/null || true)"
+  assert_contains "kscreen-doctor reports active Virtual-0 output" "$KSCREEN_OUT" '"name": "Virtual-0"'
 fi
 
 # ---------------------------------------------------------------------------
