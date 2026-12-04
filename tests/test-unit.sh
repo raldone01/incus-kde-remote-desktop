@@ -32,6 +32,10 @@ assert_contains "--help documents --no-dev-tools" "$HELP_OUT" "--no-dev-tools"
 assert_contains "--help documents --no-vscode" "$HELP_OUT" "--no-vscode"
 assert_contains "--help documents --antigravity" "$HELP_OUT" "--antigravity"
 assert_contains "--help documents --no-antigravity" "$HELP_OUT" "--no-antigravity"
+assert_contains "--help documents --browsers" "$HELP_OUT" "--browsers"
+assert_contains "--help documents --no-browsers" "$HELP_OUT" "--no-browsers"
+assert_contains "--help documents --nonfree-ffmpeg" "$HELP_OUT" "--nonfree-ffmpeg"
+assert_contains "--help documents --no-nonfree-ffmpeg" "$HELP_OUT" "--no-nonfree-ffmpeg"
 assert_contains "--help documents --cuda" "$HELP_OUT" "--cuda"
 assert_contains "--help documents --no-workaround-incus-4543" "$HELP_OUT" "--no-workaround-incus-4543"
 assert_contains "--help documents --print-command" "$HELP_OUT" "--print-command"
@@ -58,16 +62,16 @@ assert_fails "normalize_pci_addr rejects garbage" \
 section "CLI Argument Parsing & Defaults"
 
 assert_eq "default flags match expectations" \
-  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|all|auto|auto|false" \
-  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|false|false|all|auto|auto|false" \
+  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
 assert_eq "opt-out and opt-in flags toggle optional components" \
-  "false|false|false|false|true|none|none|false|true" \
-  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --no-gpu --no-vaapi --no-workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+  "false|false|false|false|true|true|true|none|none|false|true" \
+  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --browsers --nonfree-ffmpeg --no-gpu --no-vaapi --no-workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
 assert_eq "positive and negative toggle pairs override earlier flags (last wins)" \
-  "true|true|true|true|false|false|false|false|false" \
-  "$(run_sourced 'parse_args --no-docker --docker --no-cuda --cuda --no-dev-tools --dev-tools --no-vscode --vscode --antigravity --no-antigravity --egress-only --no-egress-only --workaround-kpipewire-vulkan --no-workaround-kpipewire-vulkan --rpm-cache --no-rpm-cache --recreate --no-recreate; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$EGRESS_ONLY" "$WORKAROUND_KPIPEWIRE_VULKAN" "$RPM_CACHE" "$RECREATE"')"
+  "true|true|true|true|false|false|false|false|false|false|false" \
+  "$(run_sourced 'parse_args --no-docker --docker --no-cuda --cuda --no-dev-tools --dev-tools --no-vscode --vscode --antigravity --no-antigravity --browsers --no-browsers --nonfree-ffmpeg --no-nonfree-ffmpeg --egress-only --no-egress-only --workaround-kpipewire-vulkan --no-workaround-kpipewire-vulkan --rpm-cache --no-rpm-cache --recreate --no-recreate; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "$EGRESS_ONLY" "$WORKAROUND_KPIPEWIRE_VULKAN" "$RPM_CACHE" "$RECREATE"')"
 
 assert_eq "INSTALL_CUDA auto resolves to false when no NVIDIA GPU is passed through" \
   "false" \
@@ -85,17 +89,19 @@ assert_eq "--cuda forces enable without NVIDIA GPU" \
   "true" \
   "$(run_sourced 'parse_args --no-gpu --cuda; NVIDIA_ENABLED=false; resolve_effective_options; printf "%s" "$INSTALL_CUDA"')"
 
-PRINTED_CMD="$("$SETUP_SCRIPT" --print-command --no-gpu -n pinned-box -u alice --antigravity)"
+PRINTED_CMD="$("$SETUP_SCRIPT" --print-command --no-gpu -n pinned-box -u alice --antigravity --browsers --nonfree-ffmpeg)"
 assert_contains "--print-command outputs explicit --name" "$PRINTED_CMD" "--name pinned-box"
 assert_contains "--print-command outputs explicit --no-cuda when no NVIDIA GPU" "$PRINTED_CMD" "--no-cuda"
 assert_contains "--print-command outputs explicit --docker" "$PRINTED_CMD" "--docker"
 assert_contains "--print-command outputs explicit --antigravity" "$PRINTED_CMD" "--antigravity"
+assert_contains "--print-command outputs explicit --browsers" "$PRINTED_CMD" "--browsers"
+assert_contains "--print-command outputs explicit --nonfree-ffmpeg" "$PRINTED_CMD" "--nonfree-ffmpeg"
 assert_contains "--print-command outputs explicit --no-egress-only" "$PRINTED_CMD" "--no-egress-only"
 assert_contains "--print-command outputs explicit --no-rpm-cache" "$PRINTED_CMD" "--no-rpm-cache"
 assert_contains "--print-command outputs explicit --no-recreate" "$PRINTED_CMD" "--no-recreate"
 assert_eq "--print-command round-trips cleanly back into parse_args" \
-  "pinned-box|alice|none|true|false|true|true|true|false|false|false|false" \
-  "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
+  "pinned-box|alice|none|true|false|true|true|true|true|true|false|false|false|false" \
+  "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$INSTALL_BROWSERS\" \"\$INSTALL_NONFREE_FFMPEG\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
 
 assert_eq "--workaround-incus-4543 force-enables workaround" \
   "true" \
@@ -341,6 +347,16 @@ assert_contains "ffmpeg-free installed in core packages" "$SCRIPT_TEXT" "  ffmpe
 assert_contains "install_vscode function present" "$SCRIPT_TEXT" "install_vscode()"
 assert_contains "install_antigravity_app function present" "$SCRIPT_TEXT" "install_antigravity_app()"
 assert_contains "install_antigravity_cli function present" "$SCRIPT_TEXT" "install_antigravity_cli()"
+assert_contains "install_antigravity_app extracts icon.png from app.asar" "$SCRIPT_TEXT" "/opt/antigravity/resources/app.asar"
+assert_contains "install_antigravity_app installs icon into hicolor and pixmaps" "$SCRIPT_TEXT" "/usr/share/pixmaps/antigravity.png"
+assert_contains "install_antigravity_app refreshes hicolor icon cache" "$SCRIPT_TEXT" "gtk-update-icon-cache -f /usr/share/icons/hicolor"
+assert_contains "install_browsers function present" "$SCRIPT_TEXT" "install_browsers()"
+assert_contains "install_browsers installs chromium and firefox" "$SCRIPT_TEXT" "dnf install -y chromium firefox"
+assert_contains "install_browsers configures google-chrome.repo" "$SCRIPT_TEXT" "/etc/yum.repos.d/google-chrome.repo"
+assert_contains "install_browsers installs google-chrome-stable" "$SCRIPT_TEXT" "dnf install -y google-chrome-stable"
+assert_contains "install_nonfree_ffmpeg function present" "$SCRIPT_TEXT" "install_nonfree_ffmpeg()"
+assert_contains "install_nonfree_ffmpeg swaps ffmpeg-free for ffmpeg" "$SCRIPT_TEXT" "dnf swap -y ffmpeg-free ffmpeg --allowerasing"
+assert_contains "install_nonfree_ffmpeg installs x264, x265, fdk-aac" "$SCRIPT_TEXT" "fdk-aac"
 assert_contains "htop package included in dev tools" "$SCRIPT_TEXT" "    htop \\"
 assert_contains "uv package included in dev tools" "$SCRIPT_TEXT" "    uv \\"
 assert_contains "conda package included in dev tools" "$SCRIPT_TEXT" "    conda \\"
@@ -385,8 +401,6 @@ if ! command -v kwin_wayland >/dev/null 2>&1; then
   skip "KDE kwin_wayland scale tests" "'kwin_wayland' is not installed on host"
 elif ! command -v kscreen-doctor >/dev/null 2>&1; then
   skip "KDE kwin_wayland scale tests" "'kscreen-doctor' is not installed on host"
-elif ! command -v dbus-run-session >/dev/null 2>&1; then
-  skip "KDE kwin_wayland scale tests" "'dbus-run-session' is not installed on host"
 elif ! command -v python3 >/dev/null 2>&1; then
   skip "KDE kwin_wayland scale tests" "'python3' is not installed on host"
 else
@@ -402,7 +416,7 @@ else
   cat <<EOF >"${KWIN_PREFLIGHT_DIR}/probe.sh"
 #!/usr/bin/env bash
 for _ in \$(seq 1 30); do
-  if WAYLAND_DISPLAY='${KWIN_PREFLIGHT_SOCK}' kscreen-doctor -j >'${KWIN_PREFLIGHT_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_PREFLIGHT_DIR}/kscreen.json'; then
+  if WAYLAND_DISPLAY='${KWIN_PREFLIGHT_SOCK}' QT_QPA_PLATFORM=wayland kscreen-doctor -j >'${KWIN_PREFLIGHT_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_PREFLIGHT_DIR}/kscreen.json'; then
     exit 0
   fi
   sleep 0.1
@@ -410,10 +424,10 @@ done
 exit 1
 EOF
   chmod +x "${KWIN_PREFLIGHT_DIR}/probe.sh"
-  env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM \
+  env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM -u DBUS_SESSION_BUS_ADDRESS \
     XDG_RUNTIME_DIR="${KWIN_PREFLIGHT_DIR}/runtime" \
     XDG_CONFIG_HOME="${KWIN_PREFLIGHT_DIR}/config" \
-    timeout 15 dbus-run-session -- kwin_wayland \
+    timeout 15 kwin_wayland \
     --virtual --width 1920 --height 1080 \
     --socket "${KWIN_PREFLIGHT_SOCK}" --no-lockscreen \
     --exit-with-session "${KWIN_PREFLIGHT_DIR}/probe.sh" >"${KWIN_PREFLIGHT_DIR}/kwin.log" 2>&1 || true
@@ -434,7 +448,7 @@ EOF
       cat <<EOF >"${KWIN_TEST_DIR}/probe.sh"
 #!/usr/bin/env bash
 for _ in \$(seq 1 30); do
-  if WAYLAND_DISPLAY='${KWIN_SOCK}' kscreen-doctor -j >'${KWIN_TEST_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_TEST_DIR}/kscreen.json'; then
+  if WAYLAND_DISPLAY='${KWIN_SOCK}' QT_QPA_PLATFORM=wayland kscreen-doctor -j >'${KWIN_TEST_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${KWIN_TEST_DIR}/kscreen.json'; then
     exit 0
   fi
   sleep 0.1
@@ -442,10 +456,10 @@ done
 exit 1
 EOF
       chmod +x "${KWIN_TEST_DIR}/probe.sh"
-      env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM \
+      env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM -u DBUS_SESSION_BUS_ADDRESS \
         XDG_RUNTIME_DIR="${KWIN_TEST_DIR}/runtime" \
         XDG_CONFIG_HOME="${KWIN_TEST_DIR}/config" \
-        timeout 20 dbus-run-session -- kwin_wayland \
+        timeout 20 kwin_wayland \
         --virtual --width 3840 --height 2160 \
         --socket "${KWIN_SOCK}" --no-lockscreen \
         --exit-with-session "${KWIN_TEST_DIR}/probe.sh" >/dev/null 2>&1 || true

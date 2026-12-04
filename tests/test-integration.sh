@@ -267,7 +267,17 @@ else
     ct_exec test -f "/home/${TARGET_USER}/.config/kwinoutputconfig.json"
 
   # shellcheck disable=SC2016
-  KSCREEN_OUT="$(ct_user_exec 'XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 kscreen-doctor -j' 2>/dev/null || true)"
+  KSCREEN_OUT="$(ct_user_exec '
+    export XDG_RUNTIME_DIR=/run/user/$(id -u)
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=${XDG_RUNTIME_DIR}/bus
+    WAYLAND_DISP=$(systemctl --user show-environment 2>/dev/null | sed -n "s/^WAYLAND_DISPLAY=//p" | head -n 1)
+    if [[ -z "$WAYLAND_DISP" ]]; then
+      for s in "${XDG_RUNTIME_DIR}"/wayland-*; do
+        [[ -S "$s" ]] && { WAYLAND_DISP=$(basename "$s"); break; }
+      done
+    fi
+    WAYLAND_DISPLAY="${WAYLAND_DISP:-wayland-0}" QT_QPA_PLATFORM=wayland kscreen-doctor -j
+  ' 2>/dev/null || true)"
   assert_contains "kscreen-doctor reports active Virtual-0 output" "$KSCREEN_OUT" '"name": "Virtual-0"'
 
   # Verify KDE inside the container accepts integer and fractional scales via
@@ -286,14 +296,7 @@ else
         -- bash -s <<'CT_KWIN_EOF'
 set -euo pipefail
 TMP_DIR="$(mktemp -d)"
-cleanup_tmp() {
-  if [[ -d "${TMP_DIR}/runtime/doc" ]]; then
-    fusermount3 -u "${TMP_DIR}/runtime/doc" >/dev/null 2>&1 ||
-      fusermount -u "${TMP_DIR}/runtime/doc" >/dev/null 2>&1 || true
-  fi
-  rm -rf "$TMP_DIR"
-}
-trap cleanup_tmp EXIT
+trap 'rm -rf "$TMP_DIR"' EXIT
 mkdir -p "${TMP_DIR}/runtime" "${TMP_DIR}/config"
 chmod 700 "${TMP_DIR}/runtime"
 printf '%s\n' "$KWIN_CFG_JSON" >"${TMP_DIR}/config/kwinoutputconfig.json"
@@ -301,7 +304,7 @@ SOCK="test-kwin-scale-$$-${TEST_SCALE//./_}"
 cat <<EOF >"${TMP_DIR}/probe.sh"
 #!/usr/bin/env bash
 for _ in \$(seq 1 40); do
-  if WAYLAND_DISPLAY='${SOCK}' kscreen-doctor -j >'${TMP_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${TMP_DIR}/kscreen.json'; then
+  if WAYLAND_DISPLAY='${SOCK}' QT_QPA_PLATFORM=wayland kscreen-doctor -j >'${TMP_DIR}/kscreen.json' 2>/dev/null && grep -q '"outputs"' '${TMP_DIR}/kscreen.json'; then
     exit 0
   fi
   sleep 0.1
@@ -309,10 +312,10 @@ done
 exit 1
 EOF
 chmod +x "${TMP_DIR}/probe.sh"
-env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM \
+env -u WAYLAND_DISPLAY -u DISPLAY -u QT_QPA_PLATFORM -u DBUS_SESSION_BUS_ADDRESS \
   XDG_RUNTIME_DIR="${TMP_DIR}/runtime" \
   XDG_CONFIG_HOME="${TMP_DIR}/config" \
-  timeout 25 dbus-run-session -- kwin_wayland \
+  timeout 25 kwin_wayland \
   --virtual --width 3840 --height 2160 \
   --socket "${SOCK}" --no-lockscreen \
   --exit-with-session "${TMP_DIR}/probe.sh" >/dev/null 2>&1 || true
@@ -532,10 +535,39 @@ fi
 if ct_exec test -x /opt/antigravity/antigravity; then
   assert_succeeds "Google Antigravity App launcher and binary installed" \
     ct_exec test -x /usr/local/bin/antigravity -a -f /usr/share/applications/antigravity.desktop
+  assert_succeeds "Google Antigravity PNG icon extracted to /usr/share/pixmaps/antigravity.png" \
+    ct_exec test -s /usr/share/pixmaps/antigravity.png
+  assert_contains "Google Antigravity desktop launcher references Icon=antigravity" \
+    "$(ct_exec cat /usr/share/applications/antigravity.desktop 2>/dev/null || true)" "Icon=antigravity"
+  assert_succeeds "Google Antigravity hicolor theme icon installed" \
+    ct_exec bash -c 'compgen -G "/usr/share/icons/hicolor/*/apps/antigravity.png" >/dev/null'
   assert_succeeds "Google Antigravity CLI (agy --version) works" \
     ct_user_exec 'agy --version >/dev/null'
 else
   skip "Google Antigravity check" "Google Antigravity not installed in container (opt-in via --antigravity)"
+fi
+
+if ct_exec rpm -q chromium >/dev/null 2>&1 || ct_exec rpm -q firefox >/dev/null 2>&1; then
+  assert_succeeds "Chromium and Firefox installed" \
+    ct_exec rpm -q chromium firefox
+  if [[ "$(ct_exec uname -m 2>/dev/null | tr -d '\r\n')" == "x86_64" ]]; then
+    assert_succeeds "Google Chrome installed (x86_64)" \
+      ct_exec rpm -q google-chrome-stable
+  else
+    skip "Google Chrome check" "Google Chrome RPM is x86_64-only"
+  fi
+else
+  skip "web browsers check" "browsers not installed in container (opt-in via --browsers)"
+fi
+
+if ct_exec rpm -q ffmpeg >/dev/null 2>&1; then
+  assert_succeeds "RPM Fusion non-free codec tools installed (x264, x265, fdk-aac, lame)" \
+    ct_exec rpm -q x264 x265 fdk-aac lame opus-tools svt-av1 gstreamer1-plugins-bad-freeworld gstreamer1-plugins-ugly
+  FFMPEG_ENCODERS="$(ct_exec ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+  assert_contains "full FFmpeg includes libx264 encoder" "$FFMPEG_ENCODERS" "libx264"
+  assert_contains "full FFmpeg includes libx265 encoder" "$FFMPEG_ENCODERS" "libx265"
+else
+  skip "non-free FFmpeg check" "non-free FFmpeg not installed in container (opt-in via --nonfree-ffmpeg)"
 fi
 
 # ---------------------------------------------------------------------------

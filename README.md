@@ -100,7 +100,9 @@ incus delete -f fedora-kde-rdp
 - **CUDA toolkit, `nvtop` & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
 - **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
 - **Visual Studio Code** (`--no-vscode` to opt out): installed from Microsoft's official Fedora RPM repository
-- **Google Antigravity** (`--antigravity` opt-in): installs the official Linux Antigravity App (`/opt/antigravity`, `/usr/local/bin/antigravity`, and desktop launcher) plus the Antigravity CLI (`agy`) for the container user
+- **Google Antigravity** (`--antigravity` opt-in): installs the official Linux Antigravity App (`/opt/antigravity`, `/usr/local/bin/antigravity`, extracted app icon, and desktop launcher) plus the Antigravity CLI (`agy`) for the container user
+- **Web browsers** (`--browsers` opt-in): installs Chromium, Firefox, and Google Chrome (`google-chrome-stable` on `x86_64`)
+- **Non-free FFmpeg & codecs** (`--nonfree-ffmpeg` opt-in): enables RPM Fusion Free & Nonfree, swaps `ffmpeg-free` for full `ffmpeg`, and installs `x264`, `x265`, `fdk-aac`, `lame`, `opus-tools`, `svt-av1`, and GStreamer codec plugins (`bad-freeworld`, `ugly`, `libav`, `openh264`)
 - **Automatic `lxc/incus#4543` workaround** (`--no-workaround-incus-4543` to opt out): automatically applied on NVIDIA containers when host Incus version is `>= 7.7.0` and `< 7.8`, surviving container restarts and host reboots
 
 ## Prerequisites
@@ -135,6 +137,8 @@ incus delete -f fedora-kde-rdp
 | `--dev-tools` / `--no-dev-tools` | `INSTALL_DEV_TOOLS=true\|false` | `true` | Install / skip dev & build tools (`ssh-agent`, `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, and standard C/C++ build tools) |
 | `--vscode` / `--no-vscode` | `INSTALL_VSCODE=true\|false` | `true` | Install / skip Visual Studio Code inside the container |
 | `--antigravity` / `--no-antigravity` | `INSTALL_ANTIGRAVITY=true\|false` | `false` | Opt-in install / skip of Google Antigravity App (`/opt/antigravity` + desktop launcher) and Antigravity CLI (`agy`) |
+| `--browsers` / `--no-browsers` | `INSTALL_BROWSERS=true\|false` | `false` | Opt-in install / skip of Chromium, Firefox, and Google Chrome (`google-chrome-stable` on `x86_64`) |
+| `--nonfree-ffmpeg` / `--no-nonfree-ffmpeg` | `INSTALL_NONFREE_FFMPEG=true\|false` | `false` | Opt-in swap of `ffmpeg-free` for RPM Fusion full `ffmpeg` plus `x264`, `x265`, `fdk-aac`, `lame`, `opus-tools`, `svt-av1`, and GStreamer codec plugins |
 | `--workaround-incus-4543` / `--no-workaround-incus-4543` | `WORKAROUND_INCUS_4543=auto\|true\|false` | `auto` | Force-enable / opt out of the automatic [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `>= 7.7.0` and `< 7.8`) |
 | `--workaround-kpipewire-vulkan` / `--no-workaround-kpipewire-vulkan` | `WORKAROUND_KPIPEWIRE_VULKAN=true\|false` | `false` | Build and install / skip `kpipewire` from [`raldone01/kpipewire` (`vulkan-video-encoding`)](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding) into `/usr/local/lib64` for Vulkan Video hardware encoding |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |

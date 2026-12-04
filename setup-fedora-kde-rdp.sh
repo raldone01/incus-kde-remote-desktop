@@ -21,6 +21,8 @@ INSTALL_CUDA="${INSTALL_CUDA:-auto}"
 INSTALL_DEV_TOOLS="${INSTALL_DEV_TOOLS:-true}"
 INSTALL_VSCODE="${INSTALL_VSCODE:-true}"
 INSTALL_ANTIGRAVITY="${INSTALL_ANTIGRAVITY:-false}"
+INSTALL_BROWSERS="${INSTALL_BROWSERS:-false}"
+INSTALL_NONFREE_FFMPEG="${INSTALL_NONFREE_FFMPEG:-false}"
 GPU_SPEC="${GPU_SPEC:-all}"
 VAAPI_SPEC="${VAAPI_SPEC:-auto}"
 CPU_LIMIT="${CPU_LIMIT:-}"
@@ -104,6 +106,13 @@ Options:
       --antigravity / --no-antigravity
                                   Install / skip Google Antigravity App (/opt/antigravity + desktop
                                   launcher) and CLI (agy) (default: --no-antigravity)
+      --browsers / --no-browsers  Install / skip web browsers (Chromium, Firefox, and Google Chrome
+                                  on x86_64) (default: --no-browsers)
+      --nonfree-ffmpeg / --no-nonfree-ffmpeg
+                                  Install / skip RPM Fusion full FFmpeg (replacing ffmpeg-free) and
+                                  non-free/patent-encumbered codecs & encoder/decoder tools (x264,
+                                  x265, fdk-aac, lame, opus-tools, svt-av1, GStreamer plugins)
+                                  (default: --no-nonfree-ffmpeg)
       --workaround-incus-4543 / --no-workaround-incus-4543
                                   Force-enable / disable lxc/incus#4543 workaround (default: auto —
                                   enabled for NVIDIA containers on Incus >= 7.7.0 and < 7.8)
@@ -127,7 +136,8 @@ Environment variables:
   CPU_LIMIT, MEMORY_LIMIT, STORAGE_LIMIT, EGRESS_ONLY, EGRESS_ONLY_ACL_NAME,
   RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
-  INSTALL_ANTIGRAVITY, WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
+  INSTALL_ANTIGRAVITY, INSTALL_BROWSERS, INSTALL_NONFREE_FFMPEG,
+  WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
   SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
   USER_PASSWORD (if unset, prompts interactively).
 
@@ -450,6 +460,24 @@ resolve_vaapi_support() {
   fi
 }
 
+ensure_rpmfusion_free() {
+  local ct="$1"
+  if incus exec "$ct" -- rpm -q rpmfusion-free-release >/dev/null 2>&1; then
+    return 0
+  fi
+  retry_cmd "Install RPM Fusion Free release" \
+    incus exec "$ct" -- dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm"
+}
+
+ensure_rpmfusion_nonfree() {
+  local ct="$1"
+  if incus exec "$ct" -- rpm -q rpmfusion-nonfree-release >/dev/null 2>&1; then
+    return 0
+  fi
+  retry_cmd "Install RPM Fusion Nonfree release" \
+    incus exec "$ct" -- dnf install -y "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm"
+}
+
 install_vaapi_drivers() {
   local ct="$1"
   if [[ "$VAAPI_ENABLED" != true ]]; then
@@ -462,8 +490,7 @@ install_vaapi_drivers() {
     incus exec "$ct" -- dnf install -y libva libva-utils
 
   if [[ "$VAAPI_AMD" == true ]]; then
-    retry_cmd "Install RPM Fusion Free release" \
-      incus exec "$ct" -- dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm"
+    ensure_rpmfusion_free "$ct"
     retry_cmd "Install mesa-va-drivers-freeworld" \
       incus exec "$ct" -- dnf install -y --allowerasing mesa-va-drivers-freeworld
   fi
@@ -471,8 +498,7 @@ install_vaapi_drivers() {
   if [[ "$VAAPI_INTEL" == true ]]; then
     retry_cmd "Install libva-intel-media-driver" \
       incus exec "$ct" -- dnf install -y libva-intel-media-driver
-    if retry_cmd "Install RPM Fusion Nonfree release" \
-      incus exec "$ct" -- dnf install -y "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm"; then
+    if ensure_rpmfusion_nonfree "$ct"; then
       retry_cmd "Install intel-media-driver" \
         incus exec "$ct" -- dnf install -y --allowerasing intel-media-driver || true
     fi
@@ -481,6 +507,67 @@ install_vaapi_drivers() {
   if [[ "$VAAPI_NVIDIA" == true ]]; then
     retry_cmd "Install libva-nvidia-driver" \
       incus exec "$ct" -- dnf install -y libva-nvidia-driver
+  fi
+}
+
+install_nonfree_ffmpeg() {
+  local ct="$1"
+  if [[ "$INSTALL_NONFREE_FFMPEG" != true ]]; then
+    return 0
+  fi
+
+  log "Installing RPM Fusion full FFmpeg and non-free/patent-encumbered codecs & encoder/decoder tools inside container..."
+  ensure_rpmfusion_free "$ct"
+  ensure_rpmfusion_nonfree "$ct"
+
+  retry_cmd "Swap ffmpeg-free for RPM Fusion full ffmpeg" \
+    incus exec "$ct" -- dnf swap -y ffmpeg-free ffmpeg --allowerasing
+
+  retry_cmd "Install multimedia encoders, decoders, and GStreamer codec plugins" \
+    incus exec "$ct" -- dnf install -y --allowerasing \
+    x264 \
+    x265 \
+    fdk-aac \
+    lame \
+    opus-tools \
+    svt-av1 \
+    gstreamer1-plugins-bad-freeworld \
+    gstreamer1-plugins-ugly \
+    gstreamer1-plugin-libav \
+    gstreamer1-plugin-openh264 \
+    mozilla-openh264
+}
+
+install_browsers() {
+  local ct="$1"
+  if [[ "$INSTALL_BROWSERS" != true ]]; then
+    return 0
+  fi
+
+  log "Installing web browsers (Chromium, Firefox, and Google Chrome) inside container..."
+  retry_cmd "Install Chromium and Firefox" \
+    incus exec "$ct" -- dnf install -y chromium firefox
+
+  local ct_arch
+  ct_arch="$(incus exec "$ct" -- uname -m 2>/dev/null | tr -d '\r\n' || true)"
+  if [[ "$ct_arch" == "x86_64" ]]; then
+    retry_cmd "Import Google Chrome RPM GPG key" \
+      incus exec "$ct" -- rpm --import https://dl.google.com/linux/linux_signing_key.pub
+    incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+cat <<'EOF' > /etc/yum.repos.d/google-chrome.repo
+[google-chrome]
+name=google-chrome
+baseurl=https://dl.google.com/linux/chrome/rpm/stable/x86_64
+enabled=1
+gpgcheck=1
+gpgkey=https://dl.google.com/linux/linux_signing_key.pub
+EOF
+REMOTE_EOF
+    retry_cmd "Install Google Chrome" \
+      incus exec "$ct" -- dnf install -y google-chrome-stable
+  else
+    warn "Google Chrome does not publish an official Linux RPM for architecture '${ct_arch:-unknown}'; installed Chromium and Firefox only."
   fi
 }
 
@@ -968,8 +1055,48 @@ fi
 
 ln -sf /opt/antigravity/antigravity /usr/local/bin/antigravity
 
-icon_path="$(find /opt/antigravity/resources -maxdepth 4 -type f \( -iname '*icon*.png' -o -iname '*antigravity*.png' -o -iname '*icon*.svg' \) 2>/dev/null | head -n 1 || true)"
-icon_path="${icon_path:-applications-development}"
+icon_name=""
+if [[ -f /opt/antigravity/resources/app.asar ]] && command -v python3 >/dev/null 2>&1; then
+  icon_dim="$(
+    python3 - /opt/antigravity/resources/app.asar /usr/share/pixmaps/antigravity.png <<'PYEOF' || true
+import json, os, struct, sys
+
+asar_path, out_png = sys.argv[1], sys.argv[2]
+with open(asar_path, "rb") as f:
+    header_size = struct.unpack("<I", f.read(8)[4:8])[0]
+    f.seek(12)
+    str_len = struct.unpack("<I", f.read(4))[0]
+    header = json.loads(f.read(str_len).decode("utf-8"))
+    data_offset = 8 + header_size
+    entry = header.get("files", {}).get("icon.png")
+    if not entry or "offset" not in entry or "size" not in entry:
+        sys.exit(1)
+    f.seek(data_offset + int(entry["offset"]))
+    png = f.read(int(entry["size"]))
+
+if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) < 24:
+    sys.exit(1)
+
+w, h = struct.unpack(">II", png[16:24])
+os.makedirs(os.path.dirname(out_png), exist_ok=True)
+with open(out_png, "wb") as out:
+    out.write(png)
+print(f"{w}x{h}")
+PYEOF
+  )"
+  if [[ -n "$icon_dim" && -s /usr/share/pixmaps/antigravity.png ]]; then
+    chmod 644 /usr/share/pixmaps/antigravity.png
+    mkdir -p "/usr/share/icons/hicolor/${icon_dim}/apps"
+    cp /usr/share/pixmaps/antigravity.png "/usr/share/icons/hicolor/${icon_dim}/apps/antigravity.png"
+    chmod 644 "/usr/share/icons/hicolor/${icon_dim}/apps/antigravity.png"
+    icon_name="antigravity"
+  fi
+fi
+
+if [[ -z "$icon_name" ]]; then
+  icon_name="$(find /opt/antigravity/resources -maxdepth 4 -type f \( -iname '*icon*.png' -o -iname '*antigravity*.png' -o -iname '*icon*.svg' \) 2>/dev/null | head -n 1 || true)"
+  icon_name="${icon_name:-applications-development}"
+fi
 
 cat <<EOF > /usr/share/applications/antigravity.desktop
 [Desktop Entry]
@@ -977,13 +1104,14 @@ Name=Google Antigravity
 Comment=AI-first development platform by Google
 GenericName=AI Development Platform
 Exec=/usr/local/bin/antigravity %U
-Icon=${icon_path}
+Icon=${icon_name}
 Type=Application
 StartupNotify=true
 StartupWMClass=Antigravity
 Categories=Development;IDE;
 Terminal=false
 EOF
+gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 REMOTE_EOF
 
@@ -1127,6 +1255,22 @@ parse_args() {
         ;;
       --no-antigravity)
         INSTALL_ANTIGRAVITY=false
+        shift
+        ;;
+      --browsers)
+        INSTALL_BROWSERS=true
+        shift
+        ;;
+      --no-browsers)
+        INSTALL_BROWSERS=false
+        shift
+        ;;
+      --nonfree-ffmpeg)
+        INSTALL_NONFREE_FFMPEG=true
+        shift
+        ;;
+      --no-nonfree-ffmpeg)
+        INSTALL_NONFREE_FFMPEG=false
         shift
         ;;
       # >>> BEGIN WORKAROUND: lxc/incus#4543
@@ -1436,6 +1580,16 @@ print_resolved_command() {
   else
     cmd+=(--no-antigravity)
   fi
+  if [[ "$INSTALL_BROWSERS" == true ]]; then
+    cmd+=(--browsers)
+  else
+    cmd+=(--no-browsers)
+  fi
+  if [[ "$INSTALL_NONFREE_FFMPEG" == true ]]; then
+    cmd+=(--nonfree-ffmpeg)
+  else
+    cmd+=(--no-nonfree-ffmpeg)
+  fi
   # >>> BEGIN WORKAROUND: lxc/incus#4543
   if [[ "$WORKAROUND_INCUS_4543_EFFECTIVE" == true ]]; then
     cmd+=(--workaround-incus-4543)
@@ -1717,6 +1871,8 @@ REMOTE_EOF
   fi
 
   install_vaapi_drivers "$CONTAINER_NAME"
+  install_nonfree_ffmpeg "$CONTAINER_NAME"
+  install_browsers "$CONTAINER_NAME"
   install_vscode "$CONTAINER_NAME"
   install_antigravity_app "$CONTAINER_NAME"
 
@@ -2205,6 +2361,8 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
   Antigravity    : ${INSTALL_ANTIGRAVITY}
+  Browsers       : ${INSTALL_BROWSERS} (Chromium, Firefox, Google Chrome on x86_64)
+  Nonfree FFmpeg : ${INSTALL_NONFREE_FFMPEG} (RPM Fusion full ffmpeg + codecs)
   Incus #4543 WA : ${WORKAROUND_INCUS_4543_APPLIED} (mode: ${WORKAROUND_INCUS_4543})
   KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
   RPM cache      : $([[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled')
