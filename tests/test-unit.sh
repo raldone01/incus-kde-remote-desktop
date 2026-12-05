@@ -66,7 +66,7 @@ assert_fails "normalize_pci_addr rejects garbage" \
 section "CLI Argument Parsing & Defaults"
 
 assert_eq "default flags match expectations" \
-  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|false|false|all|auto|auto|false" \
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|false|false|all|auto|auto|auto" \
   "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
 
 assert_eq "opt-out and opt-in flags toggle optional components" \
@@ -107,9 +107,28 @@ assert_eq "--print-command round-trips cleanly back into parse_args" \
   "pinned-box|alice|none|true|false|true|true|true|true|true|false|false|false|false" \
   "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$INSTALL_BROWSERS\" \"\$INSTALL_NONFREE_FFMPEG\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
 
-assert_eq "default kpipewire-vulkan repo and branch match expectations (opt-in disabled)" \
-  "false|https://github.com/raldone01/kpipewire.git|vulkan-video-encoding-upstream|" \
+assert_eq "default kpipewire-vulkan repo and branch match expectations (auto mode)" \
+  "auto|https://github.com/raldone01/kpipewire.git|vulkan-video-encoding-upstream|" \
   "$(run_sourced 'parse_args; printf "%s|%s|%s|%s" "$WORKAROUND_KPIPEWIRE_VULKAN" "$KPIPEWIRE_VULKAN_REPO" "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_PATH"')"
+
+assert_eq "WORKAROUND_KPIPEWIRE_VULKAN auto resolves to false when no GPU/Vulkan is passed through" \
+  "false" \
+  "$(run_sourced 'parse_args --no-gpu; resolve_gpu_specs; resolve_effective_options; printf "%s" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+
+assert_eq "WORKAROUND_KPIPEWIRE_VULKAN auto resolves to true when a Vulkan GPU is passed through" \
+  "true" \
+  "$(run_sourced 'parse_args; RESOLVED_GPU_DEVICES=("gputype=physical mode=0666"); NVIDIA_ENABLED=true; resolve_effective_options; printf "%s" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+
+assert_eq "--no-workaround-kpipewire-vulkan overrides Vulkan passthrough auto-enable" \
+  "false" \
+  "$(run_sourced 'parse_args --no-workaround-kpipewire-vulkan; RESOLVED_GPU_DEVICES=("gputype=physical mode=0666"); NVIDIA_ENABLED=true; resolve_effective_options; printf "%s" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+
+assert_eq "--workaround-kpipewire-vulkan forces enable without GPU passthrough" \
+  "true" \
+  "$(run_sourced 'parse_args --no-gpu --workaround-kpipewire-vulkan; resolve_gpu_specs; resolve_effective_options; printf "%s" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+
+assert_fails "resolve_effective_options rejects invalid WORKAROUND_KPIPEWIRE_VULKAN" \
+  run_sourced 'WORKAROUND_KPIPEWIRE_VULKAN=bogus; resolve_effective_options'
 
 assert_eq "resolve_kpipewire_vulkan_source defaults to raldone01/kpipewire vulkan-video-encoding-upstream" \
   "git|https://github.com/raldone01/kpipewire.git|vulkan-video-encoding-upstream|" \

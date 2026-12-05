@@ -143,7 +143,7 @@ Once no supported host runs an affected Incus version:
 
 ## Removing the `kpipewire-vulkan` Workaround Later
 
-All code for `--workaround-kpipewire-vulkan` (opt-in local FFmpeg-git build in `/usr/local/ffmpeg-git` + [`raldone01/kpipewire` `vulkan-video-encoding-upstream`](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream), with optional `--kpipewire-vulkan-repo`, `--kpipewire-vulkan-branch`, and `--kpipewire-vulkan-path` overrides) in `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh` is fenced between `# >>> BEGIN WORKAROUND: kpipewire-vulkan` and `# <<< END WORKAROUND: kpipewire-vulkan` markers.
+All code for `--workaround-kpipewire-vulkan` (local FFmpeg-git build in `/usr/local/ffmpeg-git` + [`raldone01/kpipewire` `vulkan-video-encoding-upstream`](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream), `auto`-enabled when a hardware Vulkan GPU is passed through, with optional `--kpipewire-vulkan-repo`, `--kpipewire-vulkan-branch`, and `--kpipewire-vulkan-path` overrides) in `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh` is fenced between `# >>> BEGIN WORKAROUND: kpipewire-vulkan` and `# <<< END WORKAROUND: kpipewire-vulkan` markers.
 
 Once upstream Fedora FFmpeg and `kpipewire` ship Vulkan Video encoding:
 

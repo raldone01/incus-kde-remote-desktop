@@ -37,6 +37,10 @@ RPM_CACHE_ATTACHED=false
 DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-5}"
 DOWNLOAD_RETRY_DELAY="${DOWNLOAD_RETRY_DELAY:-5}"
 GPU_SPECS=()
+RESOLVED_GPU_DEVICES=()
+ATTACHED_GPU_VENDORS=()
+ATTACHED_ALL_GPUS=false
+NVIDIA_ENABLED=false
 AUTHORIZED_KEY_INPUTS=()
 RESOLVED_AUTHORIZED_KEYS=()
 # >>> BEGIN WORKAROUND: lxc/incus#4543 (https://github.com/lxc/incus/issues/4543)
@@ -46,7 +50,7 @@ WORKAROUND_INCUS_4543_AUTO_VER=""
 WORKAROUND_INCUS_4543_APPLIED=false
 # <<< END WORKAROUND: lxc/incus#4543
 # >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream)
-WORKAROUND_KPIPEWIRE_VULKAN="${WORKAROUND_KPIPEWIRE_VULKAN:-false}"
+WORKAROUND_KPIPEWIRE_VULKAN="${WORKAROUND_KPIPEWIRE_VULKAN:-auto}"
 KPIPEWIRE_VULKAN_REPO="${KPIPEWIRE_VULKAN_REPO:-https://github.com/raldone01/kpipewire.git}"
 KPIPEWIRE_VULKAN_BRANCH="${KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding-upstream}"
 KPIPEWIRE_VULKAN_PATH="${KPIPEWIRE_VULKAN_PATH:-}"
@@ -126,10 +130,10 @@ Options:
                                   Force-enable / disable lxc/incus#4543 workaround (default: auto —
                                   enabled for NVIDIA containers on Incus >= 7.7.0 and < 7.8)
       --workaround-kpipewire-vulkan / --no-workaround-kpipewire-vulkan
-                                  Opt-in build of FFmpeg from git (${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}) and
+                                  Build local FFmpeg from git (${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}) and
                                   kpipewire (default branch: ${KPIPEWIRE_VULKAN_BRANCH}) linked against it
-                                  into /usr/local/lib64 for Vulkan Video hardware encoding
-                                  (default: --no-workaround-kpipewire-vulkan)
+                                  into /usr/local/lib64 for Vulkan Video hardware encoding (default: auto —
+                                  enabled when a hardware Vulkan GPU is passed through)
       --kpipewire-vulkan-repo <url|dir>
                                   Enable --workaround-kpipewire-vulkan using a custom kpipewire git
                                   repository URL or local host directory (default: ${KPIPEWIRE_VULKAN_REPO})
@@ -816,6 +820,21 @@ expand_leading_tilde() {
   else
     printf '%s\n' "$p"
   fi
+}
+
+host_has_hardware_vulkan() {
+  if [[ "$NVIDIA_ENABLED" == true ]]; then
+    return 0
+  fi
+  if command -v vulkaninfo >/dev/null 2>&1; then
+    grep -qiE 'PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU' <<<"$(vulkaninfo --summary 2>/dev/null || true)"
+    return $?
+  fi
+  compgen -G "/dev/dri/renderD*" >/dev/null
+}
+
+vulkan_passthrough_enabled() {
+  ((${#RESOLVED_GPU_DEVICES[@]} > 0)) && host_has_hardware_vulkan
 }
 
 resolve_kpipewire_vulkan_source() {
@@ -1746,6 +1765,24 @@ resolve_effective_options() {
       ;;
   esac
   # <<< END WORKAROUND: lxc/incus#4543
+
+  # >>> BEGIN WORKAROUND: kpipewire-vulkan
+  case "${WORKAROUND_KPIPEWIRE_VULKAN,,}" in
+    auto)
+      if vulkan_passthrough_enabled; then
+        WORKAROUND_KPIPEWIRE_VULKAN=true
+      else
+        WORKAROUND_KPIPEWIRE_VULKAN=false
+      fi
+      ;;
+    true | false)
+      WORKAROUND_KPIPEWIRE_VULKAN="${WORKAROUND_KPIPEWIRE_VULKAN,,}"
+      ;;
+    *)
+      err "Invalid WORKAROUND_KPIPEWIRE_VULKAN value '${WORKAROUND_KPIPEWIRE_VULKAN}'. Use auto, true, or false."
+      ;;
+  esac
+  # <<< END WORKAROUND: kpipewire-vulkan
 }
 
 print_resolved_command() {
