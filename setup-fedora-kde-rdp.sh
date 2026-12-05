@@ -45,10 +45,19 @@ WORKAROUND_INCUS_4543_EFFECTIVE=false
 WORKAROUND_INCUS_4543_AUTO_VER=""
 WORKAROUND_INCUS_4543_APPLIED=false
 # <<< END WORKAROUND: lxc/incus#4543
-# >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)
+# >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream)
 WORKAROUND_KPIPEWIRE_VULKAN="${WORKAROUND_KPIPEWIRE_VULKAN:-false}"
 KPIPEWIRE_VULKAN_REPO="${KPIPEWIRE_VULKAN_REPO:-https://github.com/raldone01/kpipewire.git}"
-KPIPEWIRE_VULKAN_BRANCH="${KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding}"
+KPIPEWIRE_VULKAN_BRANCH="${KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding-upstream}"
+KPIPEWIRE_VULKAN_PATH="${KPIPEWIRE_VULKAN_PATH:-}"
+KPIPEWIRE_VULKAN_FFMPEG_REPO="${KPIPEWIRE_VULKAN_FFMPEG_REPO:-https://code.ffmpeg.org/FFmpeg/FFmpeg.git}"
+KPIPEWIRE_VULKAN_FFMPEG_PREFIX="/usr/local/ffmpeg-git"
+KPIPEWIRE_VULKAN_REPO_EXPLICIT=false
+RESOLVED_KPIPEWIRE_SOURCE_MODE=""
+RESOLVED_KPIPEWIRE_LOCAL_DIR=""
+RESOLVED_KPIPEWIRE_GIT_REPO=""
+RESOLVED_KPIPEWIRE_GIT_BRANCH=""
+RESOLVED_KPIPEWIRE_GIT_SUBDIR=""
 # <<< END WORKAROUND: kpipewire-vulkan
 RECREATE=false
 PRINT_COMMAND=false
@@ -117,9 +126,19 @@ Options:
                                   Force-enable / disable lxc/incus#4543 workaround (default: auto —
                                   enabled for NVIDIA containers on Incus >= 7.7.0 and < 7.8)
       --workaround-kpipewire-vulkan / --no-workaround-kpipewire-vulkan
-                                  Build and install / skip kpipewire from the vulkan-video-encoding
-                                  branch (raldone01/kpipewire) into /usr/local/lib64 for Vulkan Video
-                                  hardware encoding (default: --no-workaround-kpipewire-vulkan)
+                                  Opt-in build of FFmpeg from git (${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}) and
+                                  kpipewire (default branch: ${KPIPEWIRE_VULKAN_BRANCH}) linked against it
+                                  into /usr/local/lib64 for Vulkan Video hardware encoding
+                                  (default: --no-workaround-kpipewire-vulkan)
+      --kpipewire-vulkan-repo <url|dir>
+                                  Enable --workaround-kpipewire-vulkan using a custom kpipewire git
+                                  repository URL or local host directory (default: ${KPIPEWIRE_VULKAN_REPO})
+      --kpipewire-vulkan-branch <name>
+                                  Enable --workaround-kpipewire-vulkan using a custom kpipewire git
+                                  branch (default: ${KPIPEWIRE_VULKAN_BRANCH})
+      --kpipewire-vulkan-path <dir|sub>
+                                  Enable --workaround-kpipewire-vulkan using a local host kpipewire
+                                  directory path or a relative subdirectory inside --kpipewire-vulkan-repo
       --fedora-version <ver>      Fedora image version from images: remote (default: ${FEDORA_VERSION})
       --rpm-cache / --no-rpm-cache
                                   Enable / disable local host Fedora RPM & DNF5 cache
@@ -137,7 +156,8 @@ Environment variables:
   RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
   INSTALL_ANTIGRAVITY, INSTALL_BROWSERS, INSTALL_NONFREE_FFMPEG,
-  WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN,
+  WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN, KPIPEWIRE_VULKAN_REPO,
+  KPIPEWIRE_VULKAN_BRANCH, KPIPEWIRE_VULKAN_PATH, KPIPEWIRE_VULKAN_FFMPEG_REPO,
   SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
   USER_PASSWORD (if unset, prompts interactively).
 
@@ -783,66 +803,268 @@ apply_incus_issue_4543_workaround() {
 }
 # <<< END WORKAROUND: lxc/incus#4543
 
-# >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)
-# Remove this function (along with WORKAROUND_KPIPEWIRE_VULKAN defaults, CLI flag,
-# help text, call site, and summary line) once upstream Fedora kpipewire ships
-# Vulkan Video hardware encoding support.
+# >>> BEGIN WORKAROUND: kpipewire-vulkan (https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream)
+# Remove these functions (along with WORKAROUND_KPIPEWIRE_VULKAN defaults, CLI flags,
+# help text, call sites, and summary line) once upstream Fedora FFmpeg and kpipewire
+# ship Vulkan Video hardware encoding support.
+expand_leading_tilde() {
+  local p="$1"
+  if [[ "$p" == "~" ]]; then
+    printf '%s\n' "$HOME"
+  elif [[ "$p" == \~/* ]]; then
+    printf '%s\n' "${HOME}/${p#\~/}"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
+resolve_kpipewire_vulkan_source() {
+  RESOLVED_KPIPEWIRE_SOURCE_MODE=""
+  RESOLVED_KPIPEWIRE_LOCAL_DIR=""
+  RESOLVED_KPIPEWIRE_GIT_REPO=""
+  RESOLVED_KPIPEWIRE_GIT_BRANCH=""
+  RESOLVED_KPIPEWIRE_GIT_SUBDIR=""
+
+  if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" != true ]]; then
+    return 0
+  fi
+
+  local repo_raw="$KPIPEWIRE_VULKAN_REPO"
+  local path_raw="$KPIPEWIRE_VULKAN_PATH"
+  local branch="$KPIPEWIRE_VULKAN_BRANCH"
+  local repo_is_local=false
+  local path_is_local=false
+
+  if [[ "$repo_raw" == /* || "$repo_raw" == "~" || "$repo_raw" == \~/* || "$repo_raw" == ./* || "$repo_raw" == ../* || -d "$repo_raw" ]]; then
+    repo_is_local=true
+  fi
+
+  if [[ -n "$path_raw" ]]; then
+    if [[ "$path_raw" == /* || "$path_raw" == "~" || "$path_raw" == \~/* || "$path_raw" == ./* || "$path_raw" == ../* ]]; then
+      path_is_local=true
+    elif [[ "$repo_is_local" != true && "$KPIPEWIRE_VULKAN_REPO_EXPLICIT" != true && "$repo_raw" == "https://github.com/raldone01/kpipewire.git" && -d "$path_raw" ]]; then
+      path_is_local=true
+    fi
+  fi
+
+  if [[ "$repo_is_local" == true ]]; then
+    local local_dir
+    local_dir="$(expand_leading_tilde "$repo_raw")"
+    if [[ "$local_dir" != /* ]]; then
+      local_dir="$(pwd)/${local_dir}"
+    fi
+    if [[ -n "$path_raw" ]]; then
+      if [[ "$path_is_local" == true ]]; then
+        err "Cannot specify both a local --kpipewire-vulkan-repo ('${repo_raw}') and a separate local --kpipewire-vulkan-path ('${path_raw}'). Use a relative subdirectory for --kpipewire-vulkan-path or specify only one."
+      fi
+      local sub="${path_raw#/}"
+      sub="${sub%/}"
+      if [[ "$sub" == ".." || "$sub" == ../* || "$sub" == */.. || "$sub" == */../* ]]; then
+        err "Invalid --kpipewire-vulkan-path '${path_raw}': parent directory traversal ('..') is not allowed."
+      fi
+      local_dir="${local_dir%/}/${sub}"
+    fi
+    [[ -d "$local_dir" ]] || err "Local kpipewire source directory not found: '${local_dir}'"
+    [[ -f "${local_dir}/CMakeLists.txt" ]] || err "Local kpipewire source directory does not contain CMakeLists.txt: '${local_dir}'"
+    RESOLVED_KPIPEWIRE_SOURCE_MODE="local"
+    RESOLVED_KPIPEWIRE_LOCAL_DIR="$(cd "$local_dir" && pwd)"
+  elif [[ "$path_is_local" == true ]]; then
+    local local_dir
+    local_dir="$(expand_leading_tilde "$path_raw")"
+    if [[ "$local_dir" != /* ]]; then
+      local_dir="$(pwd)/${local_dir}"
+    fi
+    [[ -d "$local_dir" ]] || err "Local kpipewire source directory not found: '${local_dir}'"
+    [[ -f "${local_dir}/CMakeLists.txt" ]] || err "Local kpipewire source directory does not contain CMakeLists.txt: '${local_dir}'"
+    RESOLVED_KPIPEWIRE_SOURCE_MODE="local"
+    RESOLVED_KPIPEWIRE_LOCAL_DIR="$(cd "$local_dir" && pwd)"
+  else
+    [[ -n "$repo_raw" ]] || err "Invalid --kpipewire-vulkan-repo: repository URL cannot be empty."
+    [[ -n "$branch" ]] || err "Invalid --kpipewire-vulkan-branch: branch name cannot be empty."
+    local sub=""
+    if [[ -n "$path_raw" ]]; then
+      sub="${path_raw#/}"
+      sub="${sub%/}"
+      if [[ "$sub" == ".." || "$sub" == ../* || "$sub" == */.. || "$sub" == */../* ]]; then
+        err "Invalid --kpipewire-vulkan-path '${path_raw}': parent directory traversal ('..') is not allowed."
+      fi
+    fi
+    RESOLVED_KPIPEWIRE_SOURCE_MODE="git"
+    RESOLVED_KPIPEWIRE_GIT_REPO="$repo_raw"
+    RESOLVED_KPIPEWIRE_GIT_BRANCH="$branch"
+    RESOLVED_KPIPEWIRE_GIT_SUBDIR="$sub"
+  fi
+}
+
 apply_kpipewire_vulkan_workaround() {
   local ct="$1"
-  log "Workaround kpipewire-vulkan: building and installing kpipewire (${KPIPEWIRE_VULKAN_BRANCH}) into /usr/local/lib64..."
-  retry_cmd "Install kpipewire-vulkan build dependencies" \
-    incus exec "$ct" -- dnf install -y \
-    git cmake ninja-build gcc-c++ pkgconf-pkg-config \
+  if [[ -z "$RESOLVED_KPIPEWIRE_SOURCE_MODE" ]]; then
+    resolve_kpipewire_vulkan_source
+  fi
+
+  if [[ "$RESOLVED_KPIPEWIRE_SOURCE_MODE" == "local" ]]; then
+    log "Workaround kpipewire-vulkan: building local FFmpeg from git (${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}) and kpipewire from '${RESOLVED_KPIPEWIRE_LOCAL_DIR}' into /usr/local/lib64..."
+  else
+    log "Workaround kpipewire-vulkan: building local FFmpeg from git (${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}) and kpipewire (${RESOLVED_KPIPEWIRE_GIT_REPO} @ ${RESOLVED_KPIPEWIRE_GIT_BRANCH}${RESOLVED_KPIPEWIRE_GIT_SUBDIR:+/${RESOLVED_KPIPEWIRE_GIT_SUBDIR}}) into /usr/local/lib64..."
+  fi
+
+  # RPM Fusion Free provides x264-devel for FFmpeg --enable-libx264
+  ensure_rpmfusion_free "$ct"
+
+  retry_cmd "Install FFmpeg-git and kpipewire-vulkan build dependencies" \
+    incus exec "$ct" -- dnf install -y --allowerasing \
+    git gcc gcc-c++ make nasm cmake ninja-build pkgconf-pkg-config diffutils \
     extra-cmake-modules \
     qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
     kf6-ki18n-devel kf6-kcoreaddons-devel \
-    pipewire-devel libepoxy-devel libdrm-devel libva-devel \
+    pipewire-devel pipewire-utils libepoxy-devel \
     mesa-libEGL-devel mesa-libgbm-devel \
-    vulkan-headers vulkan-loader-devel \
-    libavcodec-free-devel libavutil-free-devel libavformat-free-devel \
-    libavfilter-free-devel libswscale-free-devel
+    vulkan-headers vulkan-loader-devel glslang glslc spirv-headers-devel \
+    libdrm-devel libva-devel \
+    libdav1d-devel x264-devel openh264 openh264-devel \
+    libvpx-devel libwebp-devel opus-devel
+
+  local ct_local_src=""
+  if [[ "$RESOLVED_KPIPEWIRE_SOURCE_MODE" == "local" ]]; then
+    ct_local_src="$(incus exec "$ct" -- mktemp -d /tmp/kpipewire-local-src.XXXXXX)"
+    log "Workaround kpipewire-vulkan: copying local source tree '${RESOLVED_KPIPEWIRE_LOCAL_DIR}' into container..."
+    tar -C "$RESOLVED_KPIPEWIRE_LOCAL_DIR" --exclude='.git' --exclude='build' --exclude='build-*' -cf - . |
+      incus exec "$ct" -- tar -xf - -C "$ct_local_src"
+  fi
 
   incus exec "$ct" -- env \
-    KPIPEWIRE_VULKAN_REPO="$KPIPEWIRE_VULKAN_REPO" \
-    KPIPEWIRE_VULKAN_BRANCH="$KPIPEWIRE_VULKAN_BRANCH" \
+    KPIPEWIRE_SOURCE_MODE="$RESOLVED_KPIPEWIRE_SOURCE_MODE" \
+    KPIPEWIRE_LOCAL_SRC="$ct_local_src" \
+    KPIPEWIRE_VULKAN_REPO="$RESOLVED_KPIPEWIRE_GIT_REPO" \
+    KPIPEWIRE_VULKAN_BRANCH="$RESOLVED_KPIPEWIRE_GIT_BRANCH" \
+    KPIPEWIRE_VULKAN_SUBDIR="$RESOLVED_KPIPEWIRE_GIT_SUBDIR" \
+    KPIPEWIRE_VULKAN_FFMPEG_REPO="$KPIPEWIRE_VULKAN_FFMPEG_REPO" \
+    KPIPEWIRE_VULKAN_FFMPEG_PREFIX="$KPIPEWIRE_VULKAN_FFMPEG_PREFIX" \
     DOWNLOAD_RETRIES="$DOWNLOAD_RETRIES" \
     DOWNLOAD_RETRY_DELAY="$DOWNLOAD_RETRY_DELAY" \
     bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
 BUILD_ROOT="$(mktemp -d /tmp/kpipewire-vulkan.XXXXXX)"
-trap 'rm -rf "$BUILD_ROOT"' EXIT
-
-attempt=1
-delay="$DOWNLOAD_RETRY_DELAY"
-while true; do
-  rm -rf "${BUILD_ROOT}/src"
-  if git clone --depth 1 --branch "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_REPO" "${BUILD_ROOT}/src"; then
-    break
+cleanup_build() {
+  rm -rf "$BUILD_ROOT"
+  if [[ -n "${KPIPEWIRE_LOCAL_SRC:-}" ]]; then
+    rm -rf "$KPIPEWIRE_LOCAL_SRC"
   fi
-  if (( attempt >= DOWNLOAD_RETRIES )); then
-    echo "ERROR: git clone of ${KPIPEWIRE_VULKAN_REPO} failed after ${DOWNLOAD_RETRIES} attempt(s)." >&2
+}
+trap cleanup_build EXIT
+
+git_clone_with_retry() {
+  local desc="$1" dest="$2"
+  shift 2
+  local attempt=1 delay="$DOWNLOAD_RETRY_DELAY"
+  while true; do
+    rm -rf "$dest"
+    if git clone "$@" "$dest"; then
+      return 0
+    fi
+    if (( attempt >= DOWNLOAD_RETRIES )); then
+      echo "ERROR: ${desc} failed after ${DOWNLOAD_RETRIES} attempt(s)." >&2
+      return 1
+    fi
+    echo "WARNING: ${desc} failed (attempt ${attempt}/${DOWNLOAD_RETRIES}); retrying in ${delay}s..." >&2
+    (( delay > 0 )) && sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+    (( delay > 60 )) && delay=60
+  done
+}
+
+# 1. Build and install isolated local FFmpeg from git (required for FFmpeg >= 9.2 Vulkan Video fixes)
+git_clone_with_retry "git clone FFmpeg (${KPIPEWIRE_VULKAN_FFMPEG_REPO})" "${BUILD_ROOT}/ffmpeg-src" \
+  --depth=1 "$KPIPEWIRE_VULKAN_FFMPEG_REPO"
+
+rm -rf "$KPIPEWIRE_VULKAN_FFMPEG_PREFIX"
+mkdir -p "${BUILD_ROOT}/ffmpeg-build"
+(
+  cd "${BUILD_ROOT}/ffmpeg-build"
+  "${BUILD_ROOT}/ffmpeg-src/configure" \
+    --prefix="${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}" \
+    --libdir="${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64" \
+    --enable-shared \
+    --disable-static \
+    --disable-doc \
+    --enable-gpl \
+    --enable-vulkan \
+    --enable-libdrm \
+    --enable-vaapi \
+    --enable-libdav1d \
+    --enable-libx264 \
+    --enable-libopenh264 \
+    --enable-libvpx \
+    --enable-libwebp \
+    --enable-libopus \
+    --extra-ldflags="-Wl,-rpath,${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64"
+  make -j"$(nproc)"
+  make install
+)
+
+# Verify local FFmpeg build includes required Vulkan filters and video encoders
+FFMPEG_BIN="${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/bin/ffmpeg"
+FFMPEG_FILTERS="$("$FFMPEG_BIN" -hide_banner -filters)"
+for req_filter in hwmap scale_vulkan; do
+  if ! grep -Eq "[[:space:]]${req_filter}[[:space:]]" <<<"$FFMPEG_FILTERS"; then
+    echo "ERROR: Local FFmpeg-git build is missing required filter '${req_filter}'." >&2
     exit 1
   fi
-  echo "WARNING: git clone failed (attempt ${attempt}/${DOWNLOAD_RETRIES}); retrying in ${delay}s..." >&2
-  (( delay > 0 )) && sleep "$delay"
-  attempt=$((attempt + 1))
-  delay=$((delay * 2))
-  (( delay > 60 )) && delay=60
+done
+FFMPEG_ENCODERS="$("$FFMPEG_BIN" -hide_banner -encoders)"
+for req_encoder in h264_vulkan libx264 libopenh264 libvpx libwebp libopus; do
+  if ! grep -Eq "[[:space:]]${req_encoder}[[:space:]]" <<<"$FFMPEG_ENCODERS"; then
+    echo "ERROR: Local FFmpeg-git build is missing required encoder '${req_encoder}'." >&2
+    exit 1
+  fi
 done
 
-cmake -S "${BUILD_ROOT}/src" -B "${BUILD_ROOT}/build" -G Ninja \
+# 2. Obtain kpipewire source (either staged local host path or cloned git repo/branch/subdir)
+if [[ "$KPIPEWIRE_SOURCE_MODE" == "local" ]]; then
+  KPIPEWIRE_SRC_DIR="$KPIPEWIRE_LOCAL_SRC"
+else
+  git_clone_with_retry "git clone kpipewire (${KPIPEWIRE_VULKAN_REPO} @ ${KPIPEWIRE_VULKAN_BRANCH})" \
+    "${BUILD_ROOT}/kpipewire-src" \
+    --depth=1 --branch "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_REPO"
+  KPIPEWIRE_SRC_DIR="${BUILD_ROOT}/kpipewire-src"
+  if [[ -n "$KPIPEWIRE_VULKAN_SUBDIR" ]]; then
+    KPIPEWIRE_SRC_DIR="${KPIPEWIRE_SRC_DIR}/${KPIPEWIRE_VULKAN_SUBDIR}"
+  fi
+fi
+
+if [[ ! -f "${KPIPEWIRE_SRC_DIR}/CMakeLists.txt" ]]; then
+  echo "ERROR: kpipewire source directory '${KPIPEWIRE_SRC_DIR}' does not contain CMakeLists.txt." >&2
+  exit 1
+fi
+
+# 3. Build and install kpipewire linked against the local FFmpeg-git prefix
+PKG_CONFIG_PATH="${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64/pkgconfig" \
+cmake -S "$KPIPEWIRE_SRC_DIR" -B "${BUILD_ROOT}/kpipewire-build" -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_INSTALL_PREFIX=/usr/local \
   -DCMAKE_INSTALL_LIBDIR=lib64 \
+  -DCMAKE_BUILD_RPATH="${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64" \
+  -DCMAKE_INSTALL_RPATH="${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64:/usr/local/lib64" \
   -DBUILD_TESTING=OFF
-cmake --build "${BUILD_ROOT}/build"
-cmake --install "${BUILD_ROOT}/build"
+cmake --build "${BUILD_ROOT}/kpipewire-build" -j"$(nproc)"
+cmake --install "${BUILD_ROOT}/kpipewire-build"
 
 cat <<'EOF' > /etc/ld.so.conf.d/00-kpipewire-vulkan.conf
 /usr/local/lib64
 EOF
 ldconfig
+
+# Verify libKPipeWireRecord.so.6 resolves FFmpeg libraries from KPIPEWIRE_VULKAN_FFMPEG_PREFIX
+KPW_LDD="$(ldd /usr/local/lib64/libKPipeWireRecord.so.6)"
+for avlib in libavcodec libavfilter libavutil libavformat libswscale; do
+  if ! grep -Fq "${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64/${avlib}.so" <<<"$KPW_LDD"; then
+    echo "ERROR: /usr/local/lib64/libKPipeWireRecord.so.6 is not linked against ${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64/${avlib}.so" >&2
+    printf '%s\n' "$KPW_LDD" >&2
+    exit 1
+  fi
+done
 REMOTE_EOF
 }
 # <<< END WORKAROUND: kpipewire-vulkan
@@ -1292,6 +1514,25 @@ parse_args() {
         WORKAROUND_KPIPEWIRE_VULKAN=false
         shift
         ;;
+      --kpipewire-vulkan-repo)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        WORKAROUND_KPIPEWIRE_VULKAN=true
+        KPIPEWIRE_VULKAN_REPO="$2"
+        KPIPEWIRE_VULKAN_REPO_EXPLICIT=true
+        shift 2
+        ;;
+      --kpipewire-vulkan-branch)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        WORKAROUND_KPIPEWIRE_VULKAN=true
+        KPIPEWIRE_VULKAN_BRANCH="$2"
+        shift 2
+        ;;
+      --kpipewire-vulkan-path)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        WORKAROUND_KPIPEWIRE_VULKAN=true
+        KPIPEWIRE_VULKAN_PATH="$2"
+        shift 2
+        ;;
       # <<< END WORKAROUND: kpipewire-vulkan
       --fedora-version)
         [[ $# -ge 2 ]] || err "Missing value for $1"
@@ -1600,6 +1841,15 @@ print_resolved_command() {
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
     cmd+=(--workaround-kpipewire-vulkan)
+    if [[ "$RESOLVED_KPIPEWIRE_SOURCE_MODE" == "local" ]]; then
+      cmd+=(--kpipewire-vulkan-path "$RESOLVED_KPIPEWIRE_LOCAL_DIR")
+    else
+      cmd+=(--kpipewire-vulkan-repo "${RESOLVED_KPIPEWIRE_GIT_REPO:-$KPIPEWIRE_VULKAN_REPO}")
+      cmd+=(--kpipewire-vulkan-branch "${RESOLVED_KPIPEWIRE_GIT_BRANCH:-$KPIPEWIRE_VULKAN_BRANCH}")
+      if [[ -n "$RESOLVED_KPIPEWIRE_GIT_SUBDIR" ]]; then
+        cmd+=(--kpipewire-vulkan-path "$RESOLVED_KPIPEWIRE_GIT_SUBDIR")
+      fi
+    fi
   else
     cmd+=(--no-workaround-kpipewire-vulkan)
   fi
@@ -1637,6 +1887,7 @@ main() {
   if [[ "$PRINT_COMMAND" == true ]]; then
     resolve_gpu_specs
     resolve_effective_options
+    resolve_kpipewire_vulkan_source
     print_resolved_command "$0"
     return 0
   fi
@@ -1648,11 +1899,12 @@ main() {
     err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
   fi
 
-  # Resolve GPU, effective toggle options, VA-API, SSH authorized key, and RPM cache specs up-front so invalid inputs fail fast
+  # Resolve GPU, effective toggle options, VA-API, SSH authorized key, kpipewire source, and RPM cache specs up-front so invalid inputs fail fast
   resolve_gpu_specs
   resolve_effective_options
   resolve_vaapi_support
   resolve_authorized_keys
+  resolve_kpipewire_vulkan_source
   resolve_rpm_cache_dir
 
   if [[ "$NVIDIA_ENABLED" == true ]]; then
@@ -1794,20 +2046,66 @@ main() {
 
   enable_rpm_cache_in_container "$CONTAINER_NAME"
 
-  log "Installing KDE Plasma Wayland, KRdp, PipeWire, Vulkan, and desktop essentials (this may take a few minutes)..."
+  log "Installing full KDE Plasma Wayland desktop, KWallet, KRdp, PipeWire, Vulkan, and desktop applications (this may take a few minutes)..."
   retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
-    incus exec "$CONTAINER_NAME" -- dnf install -y --setopt=install_weak_deps=False \
+    incus exec "$CONTAINER_NAME" -- dnf install -y \
     plasma-desktop \
     plasma-workspace \
+    plasma-workspace-wallpapers \
     kwin \
     krdp \
+    kscreen \
+    kscreenlocker \
+    powerdevil \
+    plasma-systemsettings \
+    plasma-milou \
+    kdeplasma-addons \
+    plasma-systemmonitor \
+    kinfocenter \
+    kmenuedit \
+    plasma-integration \
+    plasma-browser-integration \
+    plasma-disks \
+    plasma-vault \
+    plasma-drkonqi \
+    plasma-print-manager \
+    aurorae \
+    colord-kde \
+    kde-cli-tools \
+    kdesu \
+    kdialog \
+    khelpcenter \
+    kdebugsettings \
+    kde-settings-plasma \
+    kde-settings-pulseaudio \
+    kde-inotify-survey \
+    xwaylandvideobridge \
+    kf6-kwallet \
+    kwalletmanager5 \
+    pam-kwallet \
+    polkit-kde \
+    ksshaskpass \
+    pinentry-qt \
+    kaccounts-integration-qt6 \
+    kaccounts-providers \
+    signon-kwallet-extension \
     xdg-desktop-portal \
     xdg-desktop-portal-kde \
+    xdg-desktop-portal-gtk \
+    xdg-utils \
+    xdg-user-dirs \
     pipewire \
     wireplumber \
     pipewire-pulseaudio \
+    pipewire-utils \
     plasma-pa \
+    phonon-qt6-backend-vlc \
     xorg-x11-server-Xwayland \
+    qt6-qtwayland \
+    qt5-qtwayland \
+    libappindicator-gtk3 \
+    wl-clipboard \
+    xclip \
     mesa-dri-drivers \
     mesa-vulkan-drivers \
     mesa-libgbm \
@@ -1818,26 +2116,51 @@ main() {
     vulkan-tools \
     glx-utils \
     ffmpeg-free \
-    plasma-systemsettings \
     plasma-discover \
     plasma-discover-packagekit \
     plasma-discover-flatpak \
     plasma-discover-kns \
+    plasma-discover-notifier \
+    flatpak \
+    flatpak-kcm \
+    fedora-flathub-remote \
     fedora-appstream-metadata \
-    kscreen \
-    konsole \
     dolphin \
+    dolphin-plugins \
+    kio-extras \
+    kio-fuse \
+    kio-admin \
+    kdegraphics-thumbnailers \
+    ffmpegthumbs \
+    kf6-kimageformats \
+    qt6-qtimageformats \
+    kf6-baloo-file \
+    kfind \
+    keditbookmarks \
+    filelight \
+    kdnssd \
+    udisks2 \
+    konsole \
+    konsole-part \
     kate \
+    kate-plugins \
+    kwrite \
+    ark \
+    spectacle \
+    gwenview \
+    okular \
+    kcalc \
+    kcharselect \
     plasma-breeze \
     breeze-icon-theme \
     breeze-cursor-theme \
     kde-gtk-config \
-    polkit-kde \
     plasma-lookandfeel-fedora \
-    xdg-user-dirs \
+    default-fonts-core \
     default-fonts-core-sans \
     default-fonts-core-mono \
     google-noto-sans-fonts \
+    google-noto-color-emoji-fonts \
     dbus-broker \
     openssh-server \
     sudo \
@@ -2149,17 +2472,11 @@ if [[ ! -f "/home/${USERNAME}/.config/krdp/tls.crt" || ! -f "/home/${USERNAME}/.
   chmod 644 "/home/${USERNAME}/.config/krdp/tls.crt"
 fi
 
-# Disable screen locker, idle dimming/suspend, and KWallet first-run popups
+# Disable screen locker and idle dimming/suspend for headless remote desktop sessions
 cat <<'EOF' > "/home/${USERNAME}/.config/kscreenlockerrc"
 [Daemon]
 Autolock=false
 LockOnResume=false
-EOF
-
-cat <<'EOF' > "/home/${USERNAME}/.config/kwalletrc"
-[Wallet]
-Enabled=false
-First Use=false
 EOF
 
 cat <<'EOF' > "/home/${USERNAME}/.config/powerdevilrc"
@@ -2344,6 +2661,16 @@ REMOTE_EOF
     SSH_CONNECT_CMD="ssh ${USERNAME}@${CONTAINER_IP}"
   fi
 
+  if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
+    if [[ "$RESOLVED_KPIPEWIRE_SOURCE_MODE" == "local" ]]; then
+      KPIPEWIRE_VK_SUMMARY="true (local: ${RESOLVED_KPIPEWIRE_LOCAL_DIR}, FFmpeg-git: ${KPIPEWIRE_VULKAN_FFMPEG_PREFIX})"
+    else
+      KPIPEWIRE_VK_SUMMARY="true (${RESOLVED_KPIPEWIRE_GIT_REPO} @ ${RESOLVED_KPIPEWIRE_GIT_BRANCH}${RESOLVED_KPIPEWIRE_GIT_SUBDIR:+/${RESOLVED_KPIPEWIRE_GIT_SUBDIR}}, FFmpeg-git: ${KPIPEWIRE_VULKAN_FFMPEG_PREFIX})"
+    fi
+  else
+    KPIPEWIRE_VK_SUMMARY="false"
+  fi
+
   cat <<EOF
 
 ====================================================================
@@ -2369,7 +2696,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Browsers       : ${INSTALL_BROWSERS} (Chromium, Firefox, Google Chrome on x86_64)
   Nonfree FFmpeg : ${INSTALL_NONFREE_FFMPEG} (RPM Fusion full ffmpeg + codecs)
   Incus #4543 WA : ${WORKAROUND_INCUS_4543_APPLIED} (mode: ${WORKAROUND_INCUS_4543})
-  KPipeWire Vk WA: ${WORKAROUND_KPIPEWIRE_VULKAN}
+  KPipeWire Vk WA: ${KPIPEWIRE_VK_SUMMARY}
   RPM cache      : $([[ "$RPM_CACHE" == true ]] && printf '%s (detached after setup)' "$RESOLVED_RPM_CACHE_DIR" || printf 'disabled')
 
 Connect examples:

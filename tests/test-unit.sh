@@ -38,6 +38,10 @@ assert_contains "--help documents --nonfree-ffmpeg" "$HELP_OUT" "--nonfree-ffmpe
 assert_contains "--help documents --no-nonfree-ffmpeg" "$HELP_OUT" "--no-nonfree-ffmpeg"
 assert_contains "--help documents --cuda" "$HELP_OUT" "--cuda"
 assert_contains "--help documents --no-workaround-incus-4543" "$HELP_OUT" "--no-workaround-incus-4543"
+assert_contains "--help documents --workaround-kpipewire-vulkan" "$HELP_OUT" "--workaround-kpipewire-vulkan"
+assert_contains "--help documents --kpipewire-vulkan-repo" "$HELP_OUT" "--kpipewire-vulkan-repo"
+assert_contains "--help documents --kpipewire-vulkan-branch" "$HELP_OUT" "--kpipewire-vulkan-branch"
+assert_contains "--help documents --kpipewire-vulkan-path" "$HELP_OUT" "--kpipewire-vulkan-path"
 assert_contains "--help documents --print-command" "$HELP_OUT" "--print-command"
 assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
@@ -102,6 +106,61 @@ assert_contains "--print-command outputs explicit --no-recreate" "$PRINTED_CMD" 
 assert_eq "--print-command round-trips cleanly back into parse_args" \
   "pinned-box|alice|none|true|false|true|true|true|true|true|false|false|false|false" \
   "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$INSTALL_BROWSERS\" \"\$INSTALL_NONFREE_FFMPEG\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
+
+assert_eq "default kpipewire-vulkan repo and branch match expectations (opt-in disabled)" \
+  "false|https://github.com/raldone01/kpipewire.git|vulkan-video-encoding-upstream|" \
+  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s" "$WORKAROUND_KPIPEWIRE_VULKAN" "$KPIPEWIRE_VULKAN_REPO" "$KPIPEWIRE_VULKAN_BRANCH" "$KPIPEWIRE_VULKAN_PATH"')"
+
+assert_eq "resolve_kpipewire_vulkan_source defaults to raldone01/kpipewire vulkan-video-encoding-upstream" \
+  "git|https://github.com/raldone01/kpipewire.git|vulkan-video-encoding-upstream|" \
+  "$(run_sourced 'parse_args --workaround-kpipewire-vulkan; resolve_kpipewire_vulkan_source; printf "%s|%s|%s|%s" "$RESOLVED_KPIPEWIRE_SOURCE_MODE" "$RESOLVED_KPIPEWIRE_GIT_REPO" "$RESOLVED_KPIPEWIRE_GIT_BRANCH" "$RESOLVED_KPIPEWIRE_GIT_SUBDIR"')"
+
+assert_eq "resolve_kpipewire_vulkan_source supports custom git repo, branch, and subdir path" \
+  "true|git|https://invent.kde.org/plasma/kpipewire.git|master|sub/kpipewire" \
+  "$(run_sourced 'parse_args --kpipewire-vulkan-repo https://invent.kde.org/plasma/kpipewire.git --kpipewire-vulkan-branch master --kpipewire-vulkan-path sub/kpipewire/; resolve_kpipewire_vulkan_source; printf "%s|%s|%s|%s|%s" "$WORKAROUND_KPIPEWIRE_VULKAN" "$RESOLVED_KPIPEWIRE_SOURCE_MODE" "$RESOLVED_KPIPEWIRE_GIT_REPO" "$RESOLVED_KPIPEWIRE_GIT_BRANCH" "$RESOLVED_KPIPEWIRE_GIT_SUBDIR"')"
+
+TMP_KPW_DIR="$(mktemp -d)"
+mkdir -p "${TMP_KPW_DIR}/nested/kpipewire"
+touch "${TMP_KPW_DIR}/CMakeLists.txt" "${TMP_KPW_DIR}/nested/kpipewire/CMakeLists.txt"
+
+assert_eq "resolve_kpipewire_vulkan_source supports local host path via --kpipewire-vulkan-path" \
+  "true|local|${TMP_KPW_DIR}" \
+  "$(run_sourced "parse_args --kpipewire-vulkan-path '${TMP_KPW_DIR}'; resolve_kpipewire_vulkan_source; printf '%s|%s|%s' \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RESOLVED_KPIPEWIRE_SOURCE_MODE\" \"\$RESOLVED_KPIPEWIRE_LOCAL_DIR\"")"
+
+assert_eq "resolve_kpipewire_vulkan_source supports local host path via --kpipewire-vulkan-repo" \
+  "true|local|${TMP_KPW_DIR}" \
+  "$(run_sourced "parse_args --kpipewire-vulkan-repo '${TMP_KPW_DIR}'; resolve_kpipewire_vulkan_source; printf '%s|%s|%s' \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RESOLVED_KPIPEWIRE_SOURCE_MODE\" \"\$RESOLVED_KPIPEWIRE_LOCAL_DIR\"")"
+
+assert_eq "resolve_kpipewire_vulkan_source supports local repo + relative subdir path" \
+  "true|local|${TMP_KPW_DIR}/nested/kpipewire" \
+  "$(run_sourced "parse_args --kpipewire-vulkan-repo '${TMP_KPW_DIR}' --kpipewire-vulkan-path nested/kpipewire; resolve_kpipewire_vulkan_source; printf '%s|%s|%s' \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RESOLVED_KPIPEWIRE_SOURCE_MODE\" \"\$RESOLVED_KPIPEWIRE_LOCAL_DIR\"")"
+
+assert_eq "resolve_kpipewire_vulkan_source expands leading tilde in --kpipewire-vulkan-path" \
+  "local|${TMP_KPW_DIR}/nested/kpipewire" \
+  "$(HOME="$TMP_KPW_DIR" run_sourced 'parse_args --kpipewire-vulkan-path "~/nested/kpipewire"; resolve_kpipewire_vulkan_source; printf "%s|%s" "$RESOLVED_KPIPEWIRE_SOURCE_MODE" "$RESOLVED_KPIPEWIRE_LOCAL_DIR"')"
+
+assert_fails "resolve_kpipewire_vulkan_source rejects missing local directory" \
+  run_sourced 'parse_args --kpipewire-vulkan-path /nonexistent/kpipewire-dir; resolve_kpipewire_vulkan_source'
+
+assert_fails "resolve_kpipewire_vulkan_source rejects local directory without CMakeLists.txt" \
+  run_sourced "parse_args --kpipewire-vulkan-path '${TMP_KPW_DIR}/nested'; resolve_kpipewire_vulkan_source"
+
+assert_fails "resolve_kpipewire_vulkan_source rejects parent traversal in repo subdir path" \
+  run_sourced 'parse_args --kpipewire-vulkan-repo https://example.com/repo.git --kpipewire-vulkan-path ../escape; resolve_kpipewire_vulkan_source'
+
+assert_fails "resolve_kpipewire_vulkan_source rejects two conflicting local paths" \
+  run_sourced "parse_args --kpipewire-vulkan-repo '${TMP_KPW_DIR}' --kpipewire-vulkan-path '${TMP_KPW_DIR}'; resolve_kpipewire_vulkan_source"
+
+PRINTED_KPW_GIT="$("$SETUP_SCRIPT" --print-command --no-gpu --kpipewire-vulkan-repo https://example.com/kpw.git --kpipewire-vulkan-branch my-branch --kpipewire-vulkan-path src-sub)"
+assert_contains "--print-command outputs --workaround-kpipewire-vulkan" "$PRINTED_KPW_GIT" "--workaround-kpipewire-vulkan"
+assert_contains "--print-command outputs --kpipewire-vulkan-repo" "$PRINTED_KPW_GIT" "--kpipewire-vulkan-repo https://example.com/kpw.git"
+assert_contains "--print-command outputs --kpipewire-vulkan-branch" "$PRINTED_KPW_GIT" "--kpipewire-vulkan-branch my-branch"
+assert_contains "--print-command outputs --kpipewire-vulkan-path" "$PRINTED_KPW_GIT" "--kpipewire-vulkan-path src-sub"
+
+PRINTED_KPW_LOCAL="$("$SETUP_SCRIPT" --print-command --no-gpu --kpipewire-vulkan-path "${TMP_KPW_DIR}")"
+assert_contains "--print-command outputs local --kpipewire-vulkan-path" "$PRINTED_KPW_LOCAL" "--kpipewire-vulkan-path ${TMP_KPW_DIR}"
+
+rm -rf "$TMP_KPW_DIR"
 
 assert_eq "--workaround-incus-4543 force-enables workaround" \
   "true" \
@@ -374,7 +433,28 @@ assert_not_contains "no unescaped tilde stripping bug (#~/)" "$SCRIPT_TEXT" '#~/
 assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ctk runtime configure --runtime=docker"
 assert_contains "nvidia-container-runtime sets no-cgroups = true" "$SCRIPT_TEXT" "no-cgroups = true"
 assert_contains "kpipewire-vulkan workaround function present" "$SCRIPT_TEXT" "apply_kpipewire_vulkan_workaround()"
+assert_contains "kpipewire-vulkan source resolver present" "$SCRIPT_TEXT" "resolve_kpipewire_vulkan_source()"
 assert_contains "kpipewire-vulkan workaround points to raldone01/kpipewire" "$SCRIPT_TEXT" "https://github.com/raldone01/kpipewire.git"
+assert_contains "kpipewire-vulkan defaults to vulkan-video-encoding-upstream branch" "$SCRIPT_TEXT" 'KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding-upstream'
+assert_contains "kpipewire-vulkan builds local FFmpeg from upstream git" "$SCRIPT_TEXT" "https://code.ffmpeg.org/FFmpeg/FFmpeg.git"
+assert_contains "kpipewire-vulkan enables Vulkan, VA-API, libdrm, x264, openh264 in FFmpeg-git" "$SCRIPT_TEXT" "--enable-libopenh264"
+assert_contains "kpipewire-vulkan installs real SPIR-V compiler tools for scale_vulkan" "$SCRIPT_TEXT" "glslang glslc spirv-headers-devel"
+assert_contains "kpipewire-vulkan installs real openh264-devel and x264-devel" "$SCRIPT_TEXT" "x264-devel openh264 openh264-devel"
+assert_not_contains "kpipewire-vulkan does not use dummy pwplay_PATH=/bin/true" "$SCRIPT_TEXT" "pwplay_PATH=/bin/true"
+assert_not_contains "kpipewire-vulkan does not install dummy noopenh264" "$SCRIPT_TEXT" "noopenh264"
+assert_not_contains "core KDE Plasma install does not suppress weak dependencies" "$SCRIPT_TEXT" "install_weak_deps=False"
+assert_not_contains "KWallet is not disabled via kwalletrc" "$SCRIPT_TEXT" "Enabled=false"
+assert_contains "kf6-kwallet installed in core Plasma packages" "$SCRIPT_TEXT" "    kf6-kwallet \\"
+assert_contains "kwalletmanager5 installed in core Plasma packages" "$SCRIPT_TEXT" "    kwalletmanager5 \\"
+assert_contains "pam-kwallet installed in core Plasma packages" "$SCRIPT_TEXT" "    pam-kwallet \\"
+assert_contains "kio-extras installed in core Plasma packages" "$SCRIPT_TEXT" "    kio-extras \\"
+assert_contains "konsole-part installed in core Plasma packages" "$SCRIPT_TEXT" "    konsole-part \\"
+assert_contains "ark installed in core Plasma packages" "$SCRIPT_TEXT" "    ark \\"
+assert_contains "spectacle installed in core Plasma packages" "$SCRIPT_TEXT" "    spectacle \\"
+assert_contains "gwenview installed in core Plasma packages" "$SCRIPT_TEXT" "    gwenview \\"
+assert_contains "okular installed in core Plasma packages" "$SCRIPT_TEXT" "    okular \\"
+assert_contains "plasma-systemmonitor installed in core Plasma packages" "$SCRIPT_TEXT" "    plasma-systemmonitor \\"
+assert_contains "xdg-desktop-portal-gtk installed in core Plasma packages" "$SCRIPT_TEXT" "    xdg-desktop-portal-gtk \\"
 assert_contains "configure_egress_only_acl function present" "$SCRIPT_TEXT" "configure_egress_only_acl()"
 assert_contains "egress-only ACL blocks IPv4 RFC 1918 10.0.0.0/8" "$SCRIPT_TEXT" "10.0.0.0/8"
 assert_contains "egress-only ACL blocks IPv4 RFC 1918 172.16.0.0/12" "$SCRIPT_TEXT" "172.16.0.0/12"

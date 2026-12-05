@@ -7,7 +7,7 @@ Internal architecture, verification commands, service management, and maintenanc
 - **Headless KDE Plasma 6 Wayland:**
   - `kwin_wayland_wrapper` is overridden via `~/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf` to run `--xwayland --virtual --width <W> --height <H> --no-lockscreen`, and `~/.config/kwinoutputconfig.json` is pre-seeded with the requested integer or fractional `scale` (`--scale` is intentionally not passed to `kwin_wayland --virtual` because KWin multiplies the virtual output's physical pixel size by `--scale` while leaving output scale at `1`).
   - `plasma-headless-session.service` runs `/usr/bin/startplasma-wayland` under a lingering systemd user manager (`loginctl enable-linger <username>`), so the desktop boots automatically when the container starts.
-  - Screen locking (`kscreenlockerrc`), idle dimming/suspend (`powerdevilrc`), and KWallet prompts (`kwalletrc`) are disabled for unattended sessions.
+  - Screen locking (`kscreenlockerrc`) and idle dimming/suspend (`powerdevilrc`) are disabled for unattended sessions, while KWallet (`kf6-kwallet`, `kwalletmanager5`, `pam-kwallet`) remains installed and enabled alongside a full-featured Plasma 6 desktop package set (including weak dependencies, KIO plugins/thumbnails, portals, and core KDE apps).
   - A one-time Plasma startup update script at `/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/99-disable-floating-panels.js` disables floating panels and floating applets (`Floating: Disabled`) on first login without overriding future user changes.
   - Dolphin is preconfigured to show hidden files by default across all folders via `~/.config/dolphinrc` (`GlobalViewProps=true`) and `~/.local/share/dolphin/view_properties/global/.directory` (`HiddenFilesShown=true`).
 - **Native RDP via KRdp (`krdpserver`) in Portal Mode:**
@@ -143,13 +143,13 @@ Once no supported host runs an affected Incus version:
 
 ## Removing the `kpipewire-vulkan` Workaround Later
 
-All code for `--workaround-kpipewire-vulkan` ([`raldone01/kpipewire` `vulkan-video-encoding`](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding)) in `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh` is fenced between `# >>> BEGIN WORKAROUND: kpipewire-vulkan` and `# <<< END WORKAROUND: kpipewire-vulkan` markers.
+All code for `--workaround-kpipewire-vulkan` (opt-in local FFmpeg-git build in `/usr/local/ffmpeg-git` + [`raldone01/kpipewire` `vulkan-video-encoding-upstream`](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream), with optional `--kpipewire-vulkan-repo`, `--kpipewire-vulkan-branch`, and `--kpipewire-vulkan-path` overrides) in `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh` is fenced between `# >>> BEGIN WORKAROUND: kpipewire-vulkan` and `# <<< END WORKAROUND: kpipewire-vulkan` markers.
 
-Once upstream Fedora `kpipewire` ships Vulkan Video encoding:
+Once upstream Fedora FFmpeg and `kpipewire` ship Vulkan Video encoding:
 
-1. Delete the marked sections (and the `--workaround-kpipewire-vulkan` help/summary lines) from `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh`.
+1. Delete the marked sections (and the `--workaround-kpipewire-vulkan` / `--kpipewire-vulkan-*` help/summary lines) from `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh`.
 2. On existing containers, revert to Fedora's packaged `kpipewire`:
    ```bash
-   incus exec <container> -- bash -c 'rm -f /etc/ld.so.conf.d/00-kpipewire-vulkan.conf /usr/local/lib64/libKPipeWire* && ldconfig'
+   incus exec <container> -- bash -c 'rm -rf /usr/local/ffmpeg-git /etc/ld.so.conf.d/00-kpipewire-vulkan.conf /usr/local/lib64/libKPipeWire* && ldconfig'
    incus exec <container> -- systemctl --user -M <username>@ restart app-org.kde.krdpserver.service
    ```

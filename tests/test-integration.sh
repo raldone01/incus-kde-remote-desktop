@@ -186,11 +186,6 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   if [[ "$SKIP_LIMITS" != true ]]; then
     PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
   fi
-  # >>> BEGIN WORKAROUND: kpipewire-vulkan
-  if command -v vulkaninfo >/dev/null 2>&1 && grep -q 'VK_KHR_video_encode_h264' <<<"$(vulkaninfo 2>/dev/null || true)"; then
-    PROVISION_CMD+=(--workaround-kpipewire-vulkan)
-  fi
-  # <<< END WORKAROUND: kpipewire-vulkan
   if [[ ${#PROVISION_EXTRA_ARGS[@]} -gt 0 ]]; then
     PROVISION_CMD+=("${PROVISION_EXTRA_ARGS[@]}")
   fi
@@ -265,6 +260,15 @@ else
 
   assert_succeeds "kwinoutputconfig.json exists for user" \
     ct_exec test -f "/home/${TARGET_USER}/.config/kwinoutputconfig.json"
+
+  assert_succeeds "KWallet and full KDE Plasma desktop components are installed" \
+    ct_exec rpm -q kf6-kwallet kwalletmanager5 pam-kwallet kio-extras kio-fuse konsole-part ark spectacle gwenview okular kcalc plasma-systemmonitor kinfocenter plasma-workspace-wallpapers kdeplasma-addons xdg-desktop-portal-gtk
+
+  assert_succeeds "kwalletd6 and ksecretd binaries are available" \
+    ct_exec bash -c 'command -v kwalletd6 >/dev/null && command -v ksecretd >/dev/null'
+
+  KWALLET_RC="$(ct_exec cat "/home/${TARGET_USER}/.config/kwalletrc" 2>/dev/null || true)"
+  assert_not_contains "KWallet is not disabled in kwalletrc" "$KWALLET_RC" "Enabled=false"
 
   # shellcheck disable=SC2016
   KSCREEN_OUT="$(ct_user_exec '
@@ -703,6 +707,12 @@ else
   KPW_LIB_PATH="$(ct_exec bash -c "ldconfig -p | awk '/libKPipeWireRecord\\.so\\.6 /{print \$NF; exit}'" 2>/dev/null || true)"
   if [[ -n "$KPW_LIB_PATH" ]] && ct_exec bash -c "grep -qa 'h264_vulkan' '${KPW_LIB_PATH}'" 2>/dev/null; then
     pass "kpipewire Vulkan Video override active (${KPW_LIB_PATH})"
+    KPW_LDD="$(ct_exec ldd "${KPW_LIB_PATH}" 2>/dev/null || true)"
+    assert_contains "libKPipeWireRecord links against local FFmpeg-git libavcodec" "$KPW_LDD" "/usr/local/ffmpeg-git/lib64/libavcodec.so"
+    assert_contains "libKPipeWireRecord links against local FFmpeg-git libavfilter" "$KPW_LDD" "/usr/local/ffmpeg-git/lib64/libavfilter.so"
+    FFMPEG_GIT_FILTERS="$(ct_exec /usr/local/ffmpeg-git/bin/ffmpeg -hide_banner -filters 2>/dev/null || true)"
+    assert_contains "local FFmpeg-git includes scale_vulkan filter" "$FFMPEG_GIT_FILTERS" "scale_vulkan"
+    assert_contains "local FFmpeg-git includes hwmap filter" "$FFMPEG_GIT_FILTERS" "hwmap"
     if ! host_has_vulkan_video_encode; then
       skip "KRdp Vulkan Video encoding check" "host GPU does not advertise VK_KHR_video_encode_h264"
     elif [[ "$CREATED_EPHEMERAL" != true && -z "$TARGET_PASSWORD" ]]; then
@@ -758,10 +768,11 @@ else
 
           KRDP_VK_LOG="$(ct_user_exec "XDG_RUNTIME_DIR=/run/user/\$(id -u) journalctl --user -u app-org.kde.krdpserver.service --since '${VK_LOG_SINCE}' --no-pager" 2>/dev/null || true)"
           VK_FAIL_BEFORE="$FAIL_COUNT"
-          assert_contains "KRdp detects Vulkan Video encoding on GPU" "$KRDP_VK_LOG" "Vulkan Video encoding available on"
-          assert_contains "KRdp initializes VulkanVideoEncoder (h264_vulkan)" "$KRDP_VK_LOG" "Trying DRM frames sw_format for Vulkan:"
-          assert_not_contains "KRdp initializes Vulkan conversion filter without error" "$KRDP_VK_LOG" "Failed to init Vulkan conversion filter"
-          assert_not_contains "KRdp configures Vulkan filter graph without error" "$KRDP_VK_LOG" "Failed configuring Vulkan filter graph"
+          assert_contains "KRdp detects Vulkan Video encoding on GPU" "$KRDP_VK_LOG" "Vulkan: video encoding available on"
+          assert_contains "KRdp selects h264_vulkan video encoder" "$KRDP_VK_LOG" "Using video encoder h264_vulkan"
+          assert_not_contains "KRdp FFmpeg version meets >= 9.2 requirement" "$KRDP_VK_LOG" "FFmpeg >= 9.2 is required for Vulkan Video encoding"
+          assert_not_contains "KRdp required Vulkan filters (hwmap, scale_vulkan) are available" "$KRDP_VK_LOG" "required Vulkan filters (hwmap, scale_vulkan) are unavailable"
+          assert_not_contains "KRdp configures Vulkan filter graph without error" "$KRDP_VK_LOG" "Failed to configure Vulkan filter graph"
           assert_not_contains "KRdp creates Vulkan hardware device context without error" "$KRDP_VK_LOG" "Failed to create Vulkan hardware device context"
           assert_not_contains "KRdp does not fall back to software libopenh264" "$KRDP_VK_LOG" "libopenh264"
           assert_not_contains "KRdp does not fall back to software libx264" "$KRDP_VK_LOG" "libx264"

@@ -37,9 +37,14 @@ Enables all opt-in tests:
 ### Running on an NVIDIA / CUDA / Vulkan Video host
 
 ```bash
-# Full test suite including CUDA compilation, GPU kernel execution, nested Docker --gpus all,
-# and KRdp Vulkan Video encoding (auto-enables --workaround-kpipewire-vulkan if host advertises VK_KHR_video_encode_h264)
+# Full test suite including CUDA compilation, GPU kernel execution, and nested Docker --gpus all:
 ./tests/run-tests.sh --all
+
+# Opt in to building FFmpeg-git + custom kpipewire (vulkan-video-encoding-upstream) for KRdp Vulkan Video testing:
+./tests/run-tests.sh --all -- --workaround-kpipewire-vulkan
+
+# Opt in with a custom local kpipewire checkout or custom repo/branch:
+./tests/run-tests.sh --all -- --kpipewire-vulkan-path /path/to/kpipewire
 
 # Fast targeted GPU + CUDA + Docker run (skipping RDP visual & reboot):
 ./tests/run-tests.sh --integration-only --with-docker-run --skip-dev-tools --skip-vscode
