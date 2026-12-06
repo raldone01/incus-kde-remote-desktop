@@ -570,6 +570,14 @@ assert_contains "polkit power rule installed for headless container reboot/power
 assert_contains "polkit power rule grants org.freedesktop.login1.reboot" "$SCRIPT_TEXT" 'action.id === "org.freedesktop.login1.reboot"'
 assert_contains "polkit power rule grants org.freedesktop.login1.power-off" "$SCRIPT_TEXT" 'action.id === "org.freedesktop.login1.power-off"'
 assert_contains "plasma-headless-session.service uses Restart=always for logout recovery" "$SCRIPT_TEXT" "Restart=always"
+assert_contains "systemd user session/KRdp units disable start burst limits" "$SCRIPT_TEXT" "StartLimitIntervalSec=0"
+assert_contains "KRdp drop-in pulls in portal services before starting" "$SCRIPT_TEXT" "Wants=xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service"
+assert_contains "openssl3-libs installed by default on Fedora 45+" "$SCRIPT_TEXT" "CORE_EXTRA_PKGS+=(openssl3-libs)"
+assert_contains "VS Code and Antigravity pinned to Kickoff Start Menu Favorites" "$SCRIPT_TEXT" "kicker-extra-favoritesrc"
+assert_contains "VS Code desktop launcher checked for Kickoff pinning" "$SCRIPT_TEXT" "com.microsoft.VSCode.desktop"
+assert_contains "Antigravity desktop launcher checked for Kickoff pinning" "$SCRIPT_TEXT" "antigravity.desktop"
+assert_contains "Firefox policy disables Fedora default bookmarks" "$SCRIPT_TEXT" '"NoDefaultBookmarks": true'
+assert_contains "Chromium master_preferences opts out of Fedora start page" "$SCRIPT_TEXT" '"homepage_is_newtabpage": true'
 assert_contains ".gitignore ignores .rpm-cache/" "$(cat "${REPO_ROOT}/.gitignore" 2>/dev/null || true)" ".rpm-cache/"
 
 section "KDE Virtual Output Scale & Fractional Scale (KWin)"

@@ -577,6 +577,28 @@ install_browsers() {
   retry_cmd "Install Chromium and Firefox" \
     incus exec "$ct" -- dnf install -y chromium firefox
 
+  # Opt out of Fedora's default Chromium start page (fedoraproject.org/start)
+  incus exec "$ct" -- bash -s <<'REMOTE_EOF'
+set -euo pipefail
+if [[ -f /etc/chromium/master_preferences ]]; then
+  cat <<'EOF' > /etc/chromium/master_preferences
+{
+  "homepage_is_newtabpage": true,
+  "distribution": {
+    "alternate_shortcut_text": false,
+    "oem_bubble": true,
+    "chrome_shortcut_icon_index": 0,
+    "create_all_shortcuts": true,
+    "show_welcome_page": false,
+    "system_level": false,
+    "verbose_logging": false
+  }
+}
+EOF
+  chmod 644 /etc/chromium/master_preferences
+fi
+REMOTE_EOF
+
   local ct_arch
   ct_arch="$(incus exec "$ct" -- uname -m 2>/dev/null | tr -d '\r\n' || true)"
   if [[ "$ct_arch" == "x86_64" ]]; then
@@ -2197,6 +2219,11 @@ main() {
   enable_rpm_cache_in_container "$CONTAINER_NAME"
 
   log "Installing full KDE Plasma Wayland desktop, KWallet, KRdp, PipeWire, Vulkan, and desktop applications (this may take a few minutes)..."
+  CORE_EXTRA_PKGS=()
+  # Fedora 45+ ships OpenSSL 4 as the system default; install OpenSSL 3 compatibility libraries by default
+  if [[ "$FEDORA_VERSION" == "rawhide" ]] || { [[ "$FEDORA_VERSION" =~ ^[0-9]+$ ]] && ((FEDORA_VERSION >= 45)); }; then
+    CORE_EXTRA_PKGS+=(openssl3-libs)
+  fi
   retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
     incus exec "$CONTAINER_NAME" -- dnf install -y \
     plasma-desktop \
@@ -2320,7 +2347,8 @@ main() {
     which \
     curl \
     ca-certificates \
-    tzdata
+    tzdata \
+    "${CORE_EXTRA_PKGS[@]}"
 
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
@@ -2670,6 +2698,51 @@ Version=4
 HiddenFilesShown=true
 EOF
 
+# Pin VS Code and/or Google Antigravity to the KDE Plasma Start Menu (Kickoff) Favorites by default
+# via KConfig cascade over Fedora's /usr/share/kde-settings/.../kicker-extra-favoritesrc.
+# Kickoff only reads this when initializing a fresh user's favorites, so later user edits persist.
+KICKER_APPEND_FAVORITES=()
+if [[ -f /usr/share/applications/com.microsoft.VSCode.desktop ]]; then
+  KICKER_APPEND_FAVORITES+=(com.microsoft.VSCode.desktop)
+elif [[ -f /usr/share/applications/code.desktop ]]; then
+  KICKER_APPEND_FAVORITES+=(code.desktop)
+fi
+if [[ -f /usr/share/applications/antigravity.desktop ]]; then
+  KICKER_APPEND_FAVORITES+=(antigravity.desktop)
+fi
+if [[ ${#KICKER_APPEND_FAVORITES[@]} -gt 0 ]]; then
+  (
+    IFS=';'
+    cat <<EOF > "/home/${USERNAME}/.config/kicker-extra-favoritesrc"
+[General]
+Append=${KICKER_APPEND_FAVORITES[*]}
+EOF
+  )
+fi
+
+# Opt out of Fedora's default Firefox bookmarks (Fedora Docs, Fedora Magazine, etc.)
+# and Fedora Start Page homepage/pinned new-tab tile via Firefox Enterprise Policies.
+# Status="default" keeps homepage/new-tab editable by the user and survives RPM upgrades.
+mkdir -p /etc/firefox/policies
+cat <<'EOF' > /etc/firefox/policies/policies.json
+{
+  "policies": {
+    "NoDefaultBookmarks": true,
+    "Preferences": {
+      "browser.startup.homepage": {
+        "Value": "about:home",
+        "Status": "default"
+      },
+      "browser.newtabpage.pinned": {
+        "Value": "[]",
+        "Status": "default"
+      }
+    }
+  }
+}
+EOF
+chmod 644 /etc/firefox/policies/policies.json
+
 # Configure KWin Wayland to run with a virtual framebuffer at the requested physical resolution.
 # Do NOT pass --scale to kwin_wayland --virtual: KWin multiplies the virtual output's physical
 # pixel dimensions by --scale while leaving the output scale at 1. Instead, pre-seed
@@ -2714,6 +2787,7 @@ cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/plasma-headless-session.se
 [Unit]
 Description=Headless KDE Plasma Wayland Session
 After=dbus.service pipewire.service wireplumber.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -2744,12 +2818,16 @@ EOF
 
 # Drop-in on Fedora's packaged app-org.kde.krdpserver.service so xdg-desktop-portal
 # derives app_id="org.kde.krdpserver" from the cgroup and bypasses the consent prompt
-# via PermissionStore pre-authorization. NoNewPrivileges=false ensures pam_unix can
-# invoke setuid-root unix_chkpwd to verify the user's password against /etc/shadow.
+# via PermissionStore pre-authorization. Ordering after graphical-session.target and
+# pulling in the portal services ensures portals are ready before KRdp accepts clients
+# and that KRdp stops cleanly before portals tear down on logout. NoNewPrivileges=false
+# ensures pam_unix can invoke setuid-root unix_chkpwd to verify the user's password.
 cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d/headless.conf"
 [Unit]
-After=plasma-workspace.target plasma-kwin_wayland.service plasma-xdg-desktop-portal-kde.service pipewire.service wireplumber.service
+Wants=xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service
+After=plasma-workspace.target graphical-session.target plasma-kwin_wayland.service xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service pipewire.service wireplumber.service
 PartOf=graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
 NoNewPrivileges=false
@@ -2759,7 +2837,7 @@ ExecStartPre=/usr/bin/busctl --user call \
   org.freedesktop.impl.portal.PermissionStore \
   SetPermission sbssas \
   kde-authorized true remote-desktop org.kde.krdpserver 1 yes
-Restart=on-failure
+Restart=always
 RestartSec=3
 EOF
 
