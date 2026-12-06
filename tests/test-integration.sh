@@ -361,6 +361,61 @@ CT_KWIN_EOF
 fi
 
 # ---------------------------------------------------------------------------
+# 1b. Host Timezone Configuration
+# ---------------------------------------------------------------------------
+section "Host Timezone Configuration"
+
+EXPECTED_HOST_TIMEZONE=true
+if [[ ${#PROVISION_EXTRA_ARGS[@]} -gt 0 ]]; then
+  for _tz_arg in "${PROVISION_EXTRA_ARGS[@]}"; do
+    case "$_tz_arg" in
+      --host-timezone) EXPECTED_HOST_TIMEZONE=true ;;
+      --no-host-timezone) EXPECTED_HOST_TIMEZONE=false ;;
+    esac
+  done
+fi
+
+HOST_TZ_DETECTED="$(detect_host_timezone 2>/dev/null || true)"
+CT_LOCALTIME_TARGET="$(ct_exec readlink -f /etc/localtime 2>/dev/null || true)"
+CT_TIMEDATECTL_TZ="$(ct_exec timedatectl show -p Timezone --value 2>/dev/null | tr -d '\r' || true)"
+CT_USER_TZ_OFFSET="$(ct_user_exec 'date +%z' 2>/dev/null | tr -d '\r' || true)"
+CT_USER_TZ_ABBR="$(ct_user_exec 'date +%Z' 2>/dev/null | tr -d '\r' || true)"
+
+if [[ "$CREATED_EPHEMERAL" == true && "$EXPECTED_HOST_TIMEZONE" == false ]]; then
+  assert_eq "container keeps default UTC timezone abbreviation with --no-host-timezone" "UTC" "$CT_USER_TZ_ABBR"
+  assert_eq "container keeps default +0000 UTC offset with --no-host-timezone" "+0000" "$CT_USER_TZ_OFFSET"
+  if [[ -n "$CT_TIMEDATECTL_TZ" ]]; then
+    if [[ "$CT_TIMEDATECTL_TZ" == "UTC" || "$CT_TIMEDATECTL_TZ" == "Etc/UTC" ]]; then
+      pass "timedatectl reports default UTC timezone (${CT_TIMEDATECTL_TZ}) with --no-host-timezone"
+    else
+      fail "timedatectl reports default UTC timezone with --no-host-timezone" "got '${CT_TIMEDATECTL_TZ}'"
+    fi
+  else
+    pass "container keeps default unset/UTC timedatectl timezone with --no-host-timezone"
+  fi
+  if [[ -n "$HOST_TZ_DETECTED" && "$HOST_TZ_DETECTED" != "UTC" && "$HOST_TZ_DETECTED" != "Etc/UTC" ]]; then
+    if [[ "$CT_TIMEDATECTL_TZ" != "$HOST_TZ_DETECTED" ]]; then
+      pass "container did not inherit non-UTC host timezone '${HOST_TZ_DETECTED}' with --no-host-timezone"
+    else
+      fail "container did not inherit non-UTC host timezone with --no-host-timezone" "got '${CT_TIMEDATECTL_TZ}'"
+    fi
+  fi
+elif [[ -z "$HOST_TZ_DETECTED" ]]; then
+  skip "host timezone sync check" "host timezone could not be detected on this host"
+elif [[ "$CREATED_EPHEMERAL" != true && ("$CT_TIMEDATECTL_TZ" == "UTC" || "$CT_TIMEDATECTL_TZ" == "Etc/UTC" || -z "$CT_TIMEDATECTL_TZ") && "$HOST_TZ_DETECTED" != "UTC" && "$HOST_TZ_DETECTED" != "Etc/UTC" ]]; then
+  skip "host timezone sync check" "existing container uses UTC (possibly provisioned with --no-host-timezone)"
+else
+  assert_succeeds "/etc/localtime is a symlink inside container" \
+    ct_exec test -L /etc/localtime
+  assert_eq "/etc/localtime resolves to host zoneinfo (${HOST_TZ_DETECTED})" \
+    "/usr/share/zoneinfo/${HOST_TZ_DETECTED}" "$CT_LOCALTIME_TARGET"
+  assert_eq "timedatectl reports host timezone (${HOST_TZ_DETECTED})" \
+    "$HOST_TZ_DETECTED" "$CT_TIMEDATECTL_TZ"
+  assert_eq "container user login shell UTC offset matches host" \
+    "$(date +%z)" "$CT_USER_TZ_OFFSET"
+fi
+
+# ---------------------------------------------------------------------------
 # 2. Hardened OpenSSH Server (sshd)
 # ---------------------------------------------------------------------------
 section "Hardened OpenSSH Server (sshd)"
@@ -926,6 +981,11 @@ elif incus restart "$TARGET_CONTAINER" >/dev/null 2>&1; then
   done
   assert_eq "sshd listens on :22 after reboot" "true" "$SSH_UP"
   assert_eq "krdpserver listens on :3389 after reboot" "true" "$RDP_UP"
+  if [[ "$EXPECTED_HOST_TIMEZONE" == true && -n "$HOST_TZ_DETECTED" ]]; then
+    assert_eq "container timezone (${HOST_TZ_DETECTED}) persists after reboot" \
+      "$HOST_TZ_DETECTED" \
+      "$(ct_exec timedatectl show -p Timezone --value 2>/dev/null | tr -d '\r' || true)"
+  fi
 else
   fail "restart container for boot persistence check" "incus restart failed"
 fi

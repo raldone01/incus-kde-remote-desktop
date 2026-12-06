@@ -49,6 +49,8 @@ assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
 assert_contains "--help documents --egress-only" "$HELP_OUT" "--egress-only"
 assert_contains "--help documents --rpm-cache" "$HELP_OUT" "--rpm-cache"
 assert_contains "--help documents --rpm-cache-dir" "$HELP_OUT" "--rpm-cache-dir"
+assert_contains "--help documents --host-timezone" "$HELP_OUT" "--host-timezone"
+assert_contains "--help documents --no-host-timezone" "$HELP_OUT" "--no-host-timezone"
 
 section "PCI Address Normalization"
 
@@ -66,16 +68,16 @@ assert_fails "normalize_pci_addr rejects garbage" \
 section "CLI Argument Parsing & Defaults"
 
 assert_eq "default flags match expectations" \
-  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|false|false|all|auto|auto|auto" \
-  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+  "fedora-kde-rdp|kdeuser|hd|1|||0.0.0.0|true|auto|true|true|false|false|false|all|auto|auto|auto|true" \
+  "$(run_sourced 'parse_args; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$RESOLUTION" "$SCALE" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN" "$HOST_TIMEZONE"')"
 
 assert_eq "opt-out and opt-in flags toggle optional components" \
-  "false|false|false|false|true|true|true|none|none|false|true" \
-  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --browsers --nonfree-ffmpeg --no-gpu --no-vaapi --no-workaround-incus-4543 --workaround-kpipewire-vulkan; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN"')"
+  "false|false|false|false|true|true|true|none|none|false|true|false" \
+  "$(run_sourced 'parse_args --no-docker --no-cuda --no-dev-tools --no-vscode --antigravity --browsers --nonfree-ffmpeg --no-gpu --no-vaapi --no-workaround-incus-4543 --workaround-kpipewire-vulkan --no-host-timezone; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "${GPU_SPECS[*]}" "$VAAPI_SPEC" "$WORKAROUND_INCUS_4543" "$WORKAROUND_KPIPEWIRE_VULKAN" "$HOST_TIMEZONE"')"
 
 assert_eq "positive and negative toggle pairs override earlier flags (last wins)" \
-  "true|true|true|true|false|false|false|false|false|false|false" \
-  "$(run_sourced 'parse_args --no-docker --docker --no-cuda --cuda --no-dev-tools --dev-tools --no-vscode --vscode --antigravity --no-antigravity --browsers --no-browsers --nonfree-ffmpeg --no-nonfree-ffmpeg --egress-only --no-egress-only --workaround-kpipewire-vulkan --no-workaround-kpipewire-vulkan --rpm-cache --no-rpm-cache --recreate --no-recreate; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "$EGRESS_ONLY" "$WORKAROUND_KPIPEWIRE_VULKAN" "$RPM_CACHE" "$RECREATE"')"
+  "true|true|true|true|false|false|false|false|false|false|false|true" \
+  "$(run_sourced 'parse_args --no-docker --docker --no-cuda --cuda --no-dev-tools --dev-tools --no-vscode --vscode --antigravity --no-antigravity --browsers --no-browsers --nonfree-ffmpeg --no-nonfree-ffmpeg --egress-only --no-egress-only --workaround-kpipewire-vulkan --no-workaround-kpipewire-vulkan --rpm-cache --no-rpm-cache --recreate --no-recreate --no-host-timezone --host-timezone; printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" "$INSTALL_DOCKER" "$INSTALL_CUDA" "$INSTALL_DEV_TOOLS" "$INSTALL_VSCODE" "$INSTALL_ANTIGRAVITY" "$INSTALL_BROWSERS" "$INSTALL_NONFREE_FFMPEG" "$EGRESS_ONLY" "$WORKAROUND_KPIPEWIRE_VULKAN" "$RPM_CACHE" "$RECREATE" "$HOST_TIMEZONE"')"
 
 assert_eq "INSTALL_CUDA auto resolves to false when no NVIDIA GPU is passed through" \
   "false" \
@@ -101,11 +103,18 @@ assert_contains "--print-command outputs explicit --antigravity" "$PRINTED_CMD" 
 assert_contains "--print-command outputs explicit --browsers" "$PRINTED_CMD" "--browsers"
 assert_contains "--print-command outputs explicit --nonfree-ffmpeg" "$PRINTED_CMD" "--nonfree-ffmpeg"
 assert_contains "--print-command outputs explicit --no-egress-only" "$PRINTED_CMD" "--no-egress-only"
+assert_contains "--print-command outputs explicit --host-timezone by default" "$PRINTED_CMD" "--host-timezone"
 assert_contains "--print-command outputs explicit --no-rpm-cache" "$PRINTED_CMD" "--no-rpm-cache"
 assert_contains "--print-command outputs explicit --no-recreate" "$PRINTED_CMD" "--no-recreate"
 assert_eq "--print-command round-trips cleanly back into parse_args" \
-  "pinned-box|alice|none|true|false|true|true|true|true|true|false|false|false|false" \
-  "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$INSTALL_BROWSERS\" \"\$INSTALL_NONFREE_FFMPEG\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
+  "pinned-box|alice|none|true|false|true|true|true|true|true|false|false|true|false|false" \
+  "$(run_sourced "eval \"set -- ${PRINTED_CMD}\"; shift; parse_args \"\$@\"; printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"\$CONTAINER_NAME\" \"\$USERNAME\" \"\${GPU_SPECS[*]}\" \"\$INSTALL_DOCKER\" \"\$INSTALL_CUDA\" \"\$INSTALL_DEV_TOOLS\" \"\$INSTALL_VSCODE\" \"\$INSTALL_ANTIGRAVITY\" \"\$INSTALL_BROWSERS\" \"\$INSTALL_NONFREE_FFMPEG\" \"\$EGRESS_ONLY\" \"\$WORKAROUND_KPIPEWIRE_VULKAN\" \"\$HOST_TIMEZONE\" \"\$RPM_CACHE\" \"\$RECREATE\"")"
+
+PRINTED_NO_TZ_CMD="$("$SETUP_SCRIPT" --print-command --no-gpu --no-host-timezone)"
+assert_contains "--print-command outputs explicit --no-host-timezone when opted out" "$PRINTED_NO_TZ_CMD" "--no-host-timezone"
+assert_eq "--print-command --no-host-timezone round-trips to HOST_TIMEZONE=false" \
+  "false" \
+  "$(run_sourced "eval \"set -- ${PRINTED_NO_TZ_CMD}\"; shift; parse_args \"\$@\"; printf '%s' \"\$HOST_TIMEZONE\"")"
 
 assert_eq "default kpipewire-vulkan repo and branch match expectations (auto mode)" \
   "auto|https://github.com/raldone01/kpipewire.git|vulkan-video-encoding-upstream|" \
@@ -408,6 +417,72 @@ else
   skip "resolve_gpu_specs --gpu nvidia on host" "no NVIDIA GPU detected on host"
 fi
 
+section "Host Timezone Detection & Resolution"
+
+assert_eq "resolve_effective_options normalizes HOST_TIMEZONE=TRUE to true" "true" \
+  "$(run_sourced 'HOST_TIMEZONE=TRUE; resolve_effective_options; printf "%s" "$HOST_TIMEZONE"')"
+assert_eq "resolve_effective_options normalizes HOST_TIMEZONE=FALSE to false" "false" \
+  "$(run_sourced 'HOST_TIMEZONE=FALSE; resolve_effective_options; printf "%s" "$HOST_TIMEZONE"')"
+assert_fails "resolve_effective_options rejects invalid HOST_TIMEZONE" \
+  run_sourced 'HOST_TIMEZONE=bogus; resolve_effective_options'
+
+assert_succeeds "is_valid_timezone_name accepts UTC, Area/Location, 3-part, and Etc/GMT+- zones" \
+  run_sourced 'for tz in UTC Etc/UTC Europe/Vienna America/Argentina/Buenos_Aires Etc/GMT+5 Etc/GMT-2; do is_valid_timezone_name "$tz"; done'
+assert_fails "is_valid_timezone_name rejects empty string" \
+  run_sourced 'is_valid_timezone_name ""'
+assert_fails "is_valid_timezone_name rejects n/a" \
+  run_sourced 'is_valid_timezone_name "n/a"'
+assert_fails "is_valid_timezone_name rejects leading slash" \
+  run_sourced 'is_valid_timezone_name "/etc/passwd"'
+assert_fails "is_valid_timezone_name rejects parent directory traversal" \
+  run_sourced 'is_valid_timezone_name "Europe/../UTC"'
+assert_fails "is_valid_timezone_name rejects dot segment" \
+  run_sourced 'is_valid_timezone_name "Europe/./Vienna"'
+assert_fails "is_valid_timezone_name rejects whitespace" \
+  run_sourced 'is_valid_timezone_name "Europe/Vienna extra"'
+
+TMP_TZ_DIR="$(mktemp -d)"
+mkdir -p "${TMP_TZ_DIR}/usr/share/zoneinfo/Europe" \
+  "${TMP_TZ_DIR}/usr/share/zoneinfo/posix/America/Argentina" \
+  "${TMP_TZ_DIR}/usr/share/zoneinfo/right/Etc"
+touch "${TMP_TZ_DIR}/usr/share/zoneinfo/Europe/Vienna" \
+  "${TMP_TZ_DIR}/usr/share/zoneinfo/posix/America/Argentina/Buenos_Aires" \
+  "${TMP_TZ_DIR}/usr/share/zoneinfo/right/Etc/GMT+5"
+ln -s "${TMP_TZ_DIR}/usr/share/zoneinfo/Europe/Vienna" "${TMP_TZ_DIR}/localtime-standard"
+ln -s "${TMP_TZ_DIR}/usr/share/zoneinfo/posix/America/Argentina/Buenos_Aires" "${TMP_TZ_DIR}/localtime-posix"
+ln -s "${TMP_TZ_DIR}/usr/share/zoneinfo/right/Etc/GMT+5" "${TMP_TZ_DIR}/localtime-right"
+touch "${TMP_TZ_DIR}/localtime-regular"
+cat <<'EOF' >"${TMP_TZ_DIR}/timezone-valid"
+# Host timezone comment
+  Asia/Tokyo
+EOF
+printf '../etc/passwd\n' >"${TMP_TZ_DIR}/timezone-invalid"
+
+assert_eq "detect_host_timezone extracts standard zoneinfo symlink" "Europe/Vienna" \
+  "$(run_sourced "HOST_LOCALTIME_PATH='${TMP_TZ_DIR}/localtime-standard' HOST_TIMEZONE_FILE='${TMP_TZ_DIR}/nonexistent' detect_host_timezone")"
+assert_eq "detect_host_timezone extracts posix/ 3-part zoneinfo symlink" "America/Argentina/Buenos_Aires" \
+  "$(run_sourced "HOST_LOCALTIME_PATH='${TMP_TZ_DIR}/localtime-posix' HOST_TIMEZONE_FILE='${TMP_TZ_DIR}/nonexistent' detect_host_timezone")"
+assert_eq "detect_host_timezone extracts right/ Etc/GMT+5 zoneinfo symlink" "Etc/GMT+5" \
+  "$(run_sourced "HOST_LOCALTIME_PATH='${TMP_TZ_DIR}/localtime-right' HOST_TIMEZONE_FILE='${TMP_TZ_DIR}/nonexistent' detect_host_timezone")"
+assert_eq "detect_host_timezone falls back to /etc/timezone when localtime is a regular file" "Asia/Tokyo" \
+  "$(run_sourced "HOST_LOCALTIME_PATH='${TMP_TZ_DIR}/localtime-regular' HOST_TIMEZONE_FILE='${TMP_TZ_DIR}/timezone-valid' detect_host_timezone")"
+assert_fails "detect_host_timezone rejects traversal in /etc/timezone" \
+  run_sourced "HOST_LOCALTIME_PATH='${TMP_TZ_DIR}/localtime-regular' HOST_TIMEZONE_FILE='${TMP_TZ_DIR}/timezone-invalid' detect_host_timezone"
+assert_fails "detect_host_timezone fails when no timezone source exists" \
+  run_sourced "HOST_LOCALTIME_PATH='${TMP_TZ_DIR}/missing-localtime' HOST_TIMEZONE_FILE='${TMP_TZ_DIR}/missing-timezone' detect_host_timezone"
+
+rm -rf "$TMP_TZ_DIR"
+
+assert_eq "resolve_host_timezone skips detection when --no-host-timezone is set" "" \
+  "$(run_sourced 'parse_args --no-host-timezone; resolve_host_timezone; printf "%s" "$RESOLVED_HOST_TIMEZONE"')"
+
+if HOST_TZ_UNIT="$(run_sourced 'detect_host_timezone' 2>/dev/null || true)" && [[ -n "$HOST_TZ_UNIT" ]]; then
+  assert_eq "resolve_host_timezone detects host timezone by default" "$HOST_TZ_UNIT" \
+    "$(run_sourced 'parse_args; resolve_host_timezone; printf "%s" "$RESOLVED_HOST_TIMEZONE"')"
+else
+  skip "resolve_host_timezone on current host" "host timezone could not be detected on this machine"
+fi
+
 section "Static Regression Guards"
 
 SCRIPT_TEXT="$(cat "$SETUP_SCRIPT")"
@@ -483,6 +558,11 @@ assert_contains "egress-only ACL blocks IPv6 link-local fe80::/10" "$SCRIPT_TEXT
 assert_contains "attach_rpm_cache function present" "$SCRIPT_TEXT" "attach_rpm_cache()"
 assert_contains "detach_rpm_cache function present" "$SCRIPT_TEXT" "detach_rpm_cache()"
 assert_contains "DNF5 keepcache enabled for RPM cache" "$SCRIPT_TEXT" "keepcache=True"
+assert_contains "detect_host_timezone function present" "$SCRIPT_TEXT" "detect_host_timezone()"
+assert_contains "resolve_host_timezone function present" "$SCRIPT_TEXT" "resolve_host_timezone()"
+assert_contains "configure_container_timezone function present" "$SCRIPT_TEXT" "configure_container_timezone()"
+assert_contains "tzdata installed in core packages" "$SCRIPT_TEXT" "    tzdata"
+assert_contains "configure_container_timezone sets timezone via timedatectl with symlink fallback" "$SCRIPT_TEXT" 'timedatectl set-timezone "$HOST_TZ"'
 assert_contains "render_kwin_output_config function present" "$SCRIPT_TEXT" "render_kwin_output_config()"
 assert_contains "pre-seeds kwinoutputconfig.json for virtual display scaling" "$SCRIPT_TEXT" "/.config/kwinoutputconfig.json"
 assert_not_contains "kwin_wayland_wrapper --virtual does not pass --scale" "$SCRIPT_TEXT" "kwin_wayland_wrapper --xwayland --virtual --width \${WIDTH} --height \${HEIGHT} --scale"

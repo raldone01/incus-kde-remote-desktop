@@ -34,6 +34,8 @@ RPM_CACHE="${RPM_CACHE:-false}"
 RPM_CACHE_DIR="${RPM_CACHE_DIR:-}"
 RESOLVED_RPM_CACHE_DIR=""
 RPM_CACHE_ATTACHED=false
+HOST_TIMEZONE="${HOST_TIMEZONE:-true}"
+RESOLVED_HOST_TIMEZONE=""
 DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-5}"
 DOWNLOAD_RETRY_DELAY="${DOWNLOAD_RETRY_DELAY:-5}"
 GPU_SPECS=()
@@ -144,6 +146,9 @@ Options:
                                   Enable --workaround-kpipewire-vulkan using a local host kpipewire
                                   directory path or a relative subdirectory inside --kpipewire-vulkan-repo
       --fedora-version <ver>      Fedora image version from images: remote (default: ${FEDORA_VERSION})
+      --host-timezone / --no-host-timezone
+                                  Pass / skip passing the host timezone to the container
+                                  (default: --host-timezone)
       --rpm-cache / --no-rpm-cache
                                   Enable / disable local host Fedora RPM & DNF5 cache
                                   (<repo>/.rpm-cache/fedora-<ver>) (default: --no-rpm-cache)
@@ -157,7 +162,7 @@ Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
   PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
   CPU_LIMIT, MEMORY_LIMIT, STORAGE_LIMIT, EGRESS_ONLY, EGRESS_ONLY_ACL_NAME,
-  RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
+  HOST_TIMEZONE, RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
   INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
   INSTALL_ANTIGRAVITY, INSTALL_BROWSERS, INSTALL_NONFREE_FFMPEG,
   WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN, KPIPEWIRE_VULKAN_REPO,
@@ -1210,6 +1215,91 @@ REMOTE_EOF
   RPM_CACHE_ATTACHED=false
 }
 
+is_valid_timezone_name() {
+  local tz="$1"
+  [[ -n "$tz" && "$tz" != "n/a" ]] || return 1
+  [[ "$tz" =~ ^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$ ]] || return 1
+  [[ "$tz" != ".." && "$tz" != */.. && "$tz" != ../* && "$tz" != */../* ]] || return 1
+  [[ "$tz" != "." && "$tz" != */. && "$tz" != ./* && "$tz" != */./* ]] || return 1
+}
+
+detect_host_timezone() {
+  local localtime_path="${HOST_LOCALTIME_PATH:-/etc/localtime}"
+  local timezone_file="${HOST_TIMEZONE_FILE:-/etc/timezone}"
+  local use_timedatectl=true
+  if [[ -n "${HOST_LOCALTIME_PATH:-}" || -n "${HOST_TIMEZONE_FILE:-}" ]]; then
+    use_timedatectl=false
+  fi
+
+  local tz="" target=""
+
+  # 1. Resolve /etc/localtime symlink into */zoneinfo/<Area/Location>
+  if [[ -L "$localtime_path" ]]; then
+    target="$(readlink -f "$localtime_path" 2>/dev/null || readlink "$localtime_path" 2>/dev/null || true)"
+    if [[ "$target" =~ ^.*/zoneinfo/(posix/|right/)?(.+)$ ]]; then
+      tz="${BASH_REMATCH[2]}"
+      if is_valid_timezone_name "$tz"; then
+        printf '%s\n' "$tz"
+        return 0
+      fi
+    fi
+  fi
+
+  # 2. Query systemd timedatectl on the host
+  if [[ "$use_timedatectl" == true ]] && command -v timedatectl >/dev/null 2>&1; then
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)"
+    if is_valid_timezone_name "$tz"; then
+      printf '%s\n' "$tz"
+      return 0
+    fi
+  fi
+
+  # 3. Fall back to /etc/timezone (e.g. hosts where /etc/localtime is a copied file)
+  if [[ -r "$timezone_file" ]]; then
+    tz="$(awk '!/^[[:space:]]*#/ && NF { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' "$timezone_file" 2>/dev/null | tr -d '\r' || true)"
+    if is_valid_timezone_name "$tz"; then
+      printf '%s\n' "$tz"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+resolve_host_timezone() {
+  RESOLVED_HOST_TIMEZONE=""
+  if [[ "$HOST_TIMEZONE" != true ]]; then
+    return 0
+  fi
+
+  local tz=""
+  if tz="$(detect_host_timezone)"; then
+    RESOLVED_HOST_TIMEZONE="$tz"
+  else
+    warn "Could not detect host timezone; container will keep its default timezone."
+  fi
+}
+
+configure_container_timezone() {
+  local ct="$1"
+  if [[ "$HOST_TIMEZONE" != true || -z "$RESOLVED_HOST_TIMEZONE" ]]; then
+    return 0
+  fi
+
+  log "Configuring container timezone to match host (${RESOLVED_HOST_TIMEZONE})..."
+  incus exec "$ct" -- env HOST_TZ="$RESOLVED_HOST_TIMEZONE" bash -s <<'REMOTE_EOF'
+set -euo pipefail
+if [[ ! -f "/usr/share/zoneinfo/${HOST_TZ}" ]]; then
+  echo "WARNING: Timezone '/usr/share/zoneinfo/${HOST_TZ}' not found in container; keeping default timezone." >&2
+  exit 0
+fi
+if command -v timedatectl >/dev/null 2>&1 && timedatectl set-timezone "$HOST_TZ" >/dev/null 2>&1; then
+  exit 0
+fi
+ln -sfn "../usr/share/zoneinfo/${HOST_TZ}" /etc/localtime
+REMOTE_EOF
+}
+
 install_vscode() {
   local ct="$1"
   if [[ "$INSTALL_VSCODE" != true ]]; then
@@ -1558,6 +1648,14 @@ parse_args() {
         FEDORA_VERSION="$2"
         shift 2
         ;;
+      --host-timezone)
+        HOST_TIMEZONE=true
+        shift
+        ;;
+      --no-host-timezone)
+        HOST_TIMEZONE=false
+        shift
+        ;;
       --rpm-cache)
         RPM_CACHE=true
         shift
@@ -1783,6 +1881,15 @@ resolve_effective_options() {
       ;;
   esac
   # <<< END WORKAROUND: kpipewire-vulkan
+
+  case "${HOST_TIMEZONE,,}" in
+    true | false)
+      HOST_TIMEZONE="${HOST_TIMEZONE,,}"
+      ;;
+    *)
+      err "Invalid HOST_TIMEZONE value '${HOST_TIMEZONE}'. Use true or false."
+      ;;
+  esac
 }
 
 print_resolved_command() {
@@ -1892,6 +1999,11 @@ print_resolved_command() {
   fi
   # <<< END WORKAROUND: kpipewire-vulkan
   cmd+=(--fedora-version "$FEDORA_VERSION")
+  if [[ "$HOST_TIMEZONE" == true ]]; then
+    cmd+=(--host-timezone)
+  else
+    cmd+=(--no-host-timezone)
+  fi
   if [[ "$RPM_CACHE" == true ]]; then
     if [[ -n "$RPM_CACHE_DIR" ]]; then
       cmd+=(--rpm-cache-dir "$RPM_CACHE_DIR")
@@ -1936,13 +2048,14 @@ main() {
     err "Cannot communicate with the Incus daemon. Ensure incus.service is running and your user is in the 'incus-admin' group (try 'newgrp incus-admin' or re-login)."
   fi
 
-  # Resolve GPU, effective toggle options, VA-API, SSH authorized key, kpipewire source, and RPM cache specs up-front so invalid inputs fail fast
+  # Resolve GPU, effective toggle options, VA-API, SSH authorized key, kpipewire source, RPM cache, and host timezone up-front so invalid inputs fail fast
   resolve_gpu_specs
   resolve_effective_options
   resolve_vaapi_support
   resolve_authorized_keys
   resolve_kpipewire_vulkan_source
   resolve_rpm_cache_dir
+  resolve_host_timezone
 
   if [[ "$NVIDIA_ENABLED" == true ]]; then
     if ! command -v nvidia-container-cli >/dev/null 2>&1; then
@@ -2206,7 +2319,8 @@ main() {
     procps-ng \
     which \
     curl \
-    ca-certificates
+    ca-certificates \
+    tzdata
 
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
@@ -2383,6 +2497,8 @@ REMOTE_EOF
   fi
 
   detach_rpm_cache "$CONTAINER_NAME"
+
+  configure_container_timezone "$CONTAINER_NAME"
 
   log "Creating user '${USERNAME}' and preparing home directories..."
   incus exec "$CONTAINER_NAME" -- env USERNAME="$USERNAME" INSTALL_DOCKER="$INSTALL_DOCKER" bash -s <<'REMOTE_EOF'
@@ -2708,6 +2824,16 @@ REMOTE_EOF
     KPIPEWIRE_VK_SUMMARY="false"
   fi
 
+  if [[ "$HOST_TIMEZONE" == true ]]; then
+    if [[ -n "$RESOLVED_HOST_TIMEZONE" ]]; then
+      TIMEZONE_SUMMARY="${RESOLVED_HOST_TIMEZONE} (synced from host)"
+    else
+      TIMEZONE_SUMMARY="container default (host timezone not detected)"
+    fi
+  else
+    TIMEZONE_SUMMARY="container default (--no-host-timezone)"
+  fi
+
   cat <<EOF
 
 ====================================================================
@@ -2716,6 +2842,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Container name : ${CONTAINER_NAME}
   Container IP   : ${CONTAINER_IP}
   Username       : ${USERNAME}
+  Timezone       : ${TIMEZONE_SUMMARY}
   RDP auth       : Linux user password via PAM (SystemUserEnabled=true; TLS, no NLA)
   SSH auth       : Public key only, root login disabled (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s) installed)
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize

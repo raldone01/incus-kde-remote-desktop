@@ -96,6 +96,7 @@ incus delete -f fedora-kde-rdp
 - **Optional host port proxying** via `--proxy-rdp-host-port` and `--proxy-ssh-host-port` (with `-l, --listen-address`)
 - **Full-featured KDE Plasma 6 Wayland desktop** with KWallet (`kf6-kwallet`, `kwalletmanager5`, `pam-kwallet`), Discover (PackageKit, Flatpak/Flathub, KNS), Dolphin (KIO plugins, thumbnails, admin & embedded terminal), Konsole, Kate, Spectacle, Ark, Gwenview, Okular, System Monitor, KCalc, and standard Plasma applets & portals
 - **Standard non-floating KDE Plasma taskbar** (`Floating: Disabled` by default; still customizable later)
+- **Host timezone sync** (`--no-host-timezone` to opt out): automatically detects the host IANA timezone and configures the container's `/etc/localtime` (`timedatectl set-timezone`) before Plasma starts so the desktop clock and services match the host
 - **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
 - **Hardware Vulkan, VA-API & GPU passthrough** (`--gpu`, `--vaapi`) supporting Virtio-GPU Venus, AMD (`mesa-va-drivers-freeworld`), Intel (`intel-media-driver`), and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`, plus `libva-nvidia-driver`) for KRdp hardware encoding where supported
 - **CUDA toolkit, `nvtop` & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
@@ -146,6 +147,7 @@ incus delete -f fedora-kde-rdp
 | `--kpipewire-vulkan-branch <name>` | `KPIPEWIRE_VULKAN_BRANCH` | `vulkan-video-encoding-upstream` | Enable `--workaround-kpipewire-vulkan` using a custom `kpipewire` git branch |
 | `--kpipewire-vulkan-path <dir\|sub>` | `KPIPEWIRE_VULKAN_PATH` | *(none)* | Enable `--workaround-kpipewire-vulkan` using a local host `kpipewire` source directory or a relative subdirectory inside `--kpipewire-vulkan-repo` |
 | `--fedora-version` | `FEDORA_VERSION` | `45` | Fedora release tag from `images:` |
+| `--host-timezone` / `--no-host-timezone` | `HOST_TIMEZONE=true\|false` | `true` | Pass / skip passing the host timezone to the container (syncs container timezone via `timedatectl set-timezone` / `/etc/localtime` symlink before services start) |
 | `--rpm-cache` / `--no-rpm-cache` | `RPM_CACHE=true\|false` | `false` | Enable / disable local host cache for Fedora RPMs & DNF5 metadata (`<repo>/.rpm-cache/fedora-<ver>`, gitignored); attached during provisioning and detached afterward |
 | `--rpm-cache-dir <dir>` | `RPM_CACHE_DIR` | `<repo>/.rpm-cache` | Enable `--rpm-cache` using a custom host directory (per-release `fedora-<ver>` subdir is created inside) |
 | `--recreate` / `--no-recreate` | `RECREATE=true\|false` | `false` | Delete / keep an existing container with the same name (deletion happens after the password prompt) |
