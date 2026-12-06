@@ -261,6 +261,19 @@ else
   assert_succeeds "kwinoutputconfig.json exists for user" \
     ct_exec test -f "/home/${TARGET_USER}/.config/kwinoutputconfig.json"
 
+  assert_succeeds "polkit power rule exists for container user reboot/poweroff" \
+    ct_exec test -f /etc/polkit-1/rules.d/50-container-power.rules
+
+  assert_eq "logind CanReboot returns yes for container user" 's "yes"' \
+    "$(ct_user_exec 'busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanReboot' 2>/dev/null | tr -d '\r' || true)"
+
+  assert_eq "logind CanPowerOff returns yes for container user" 's "yes"' \
+    "$(ct_user_exec 'busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanPowerOff' 2>/dev/null | tr -d '\r' || true)"
+
+  assert_contains "plasma-headless-session.service sets Restart=always for logout recovery" \
+    "$(ct_exec cat "/home/${TARGET_USER}/.config/systemd/user/plasma-headless-session.service" 2>/dev/null || true)" \
+    "Restart=always"
+
   assert_succeeds "KWallet and full KDE Plasma desktop components are installed" \
     ct_exec rpm -q kf6-kwallet kwalletmanager5 pam-kwallet kio-extras kio-fuse konsole-part ark spectacle gwenview okular kcalc plasma-systemmonitor kinfocenter plasma-workspace-wallpapers kdeplasma-addons xdg-desktop-portal-gtk
 
@@ -970,24 +983,81 @@ section "Boot Persistence (Container Restart, Opt-in)"
 
 if [[ "$WITH_REBOOT" != true ]]; then
   skip "boot persistence across incus restart" "slow reboot test (pass --with-reboot or --all to enable)"
-elif incus restart "$TARGET_CONTAINER" >/dev/null 2>&1; then
-  SSH_UP=false
-  RDP_UP=false
-  for _ in $(seq 1 30); do
-    [[ "$SSH_UP" != true ]] && ct_exec bash -c "ss -tln | grep -q ':22 '" >/dev/null 2>&1 && SSH_UP=true
-    [[ "$RDP_UP" != true ]] && ct_exec bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1 && RDP_UP=true
-    [[ "$SSH_UP" == true && "$RDP_UP" == true ]] && break
-    sleep 1
-  done
-  assert_eq "sshd listens on :22 after reboot" "true" "$SSH_UP"
-  assert_eq "krdpserver listens on :3389 after reboot" "true" "$RDP_UP"
-  if [[ "$EXPECTED_HOST_TIMEZONE" == true && -n "$HOST_TZ_DETECTED" ]]; then
-    assert_eq "container timezone (${HOST_TZ_DETECTED}) persists after reboot" \
-      "$HOST_TZ_DETECTED" \
-      "$(ct_exec timedatectl show -p Timezone --value 2>/dev/null | tr -d '\r' || true)"
-  fi
 else
-  fail "restart container for boot persistence check" "incus restart failed"
+  # 8a. Verify KDE Plasma Log Out automatically restarts the headless session & KRdp
+  if [[ "$SKIP_KRDP" != true ]]; then
+    KRDP_PID_BEFORE_LOGOUT="$(ct_exec pgrep -x krdpserver 2>/dev/null | head -n 1 || true)"
+    # shellcheck disable=SC2016
+    ct_user_exec '
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=${XDG_RUNTIME_DIR}/bus
+      busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logout
+    ' >/dev/null 2>&1 || true
+
+    LOGOUT_RECOVERED=false
+    for _ in $(seq 1 30); do
+      KRDP_PID_NOW="$(ct_exec pgrep -x krdpserver 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$KRDP_PID_NOW" && "$KRDP_PID_NOW" != "$KRDP_PID_BEFORE_LOGOUT" ]] &&
+        ct_exec bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1; then
+        LOGOUT_RECOVERED=true
+        break
+      fi
+      sleep 1
+    done
+    assert_eq "KDE Plasma Log Out automatically restarts session and KRdp (:3389)" "true" "$LOGOUT_RECOVERED"
+
+    # 8b. Verify KDE Plasma Restart (logoutAndReboot) actually reboots the container
+    CT_PID_BEFORE_KDE_REBOOT="$(incus info "$TARGET_CONTAINER" 2>/dev/null | awk '/^PID:/ {print $2}')"
+    # shellcheck disable=SC2016
+    ct_user_exec '
+      export XDG_RUNTIME_DIR=/run/user/$(id -u)
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=${XDG_RUNTIME_DIR}/bus
+      busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logoutAndReboot
+    ' >/dev/null 2>&1 || true
+
+    KDE_REBOOTED=false
+    for _ in $(seq 1 30); do
+      CT_PID_NOW="$(incus info "$TARGET_CONTAINER" 2>/dev/null | awk '/^PID:/ {print $2}')"
+      if [[ -n "$CT_PID_NOW" && "$CT_PID_NOW" != "$CT_PID_BEFORE_KDE_REBOOT" ]]; then
+        KDE_REBOOTED=true
+        break
+      fi
+      sleep 1
+    done
+    assert_eq "KDE Plasma Restart (logoutAndReboot) reboots container" "true" "$KDE_REBOOTED"
+
+    KDE_REBOOT_SSH_UP=false
+    KDE_REBOOT_RDP_UP=false
+    for _ in $(seq 1 30); do
+      [[ "$KDE_REBOOT_SSH_UP" != true ]] && ct_exec bash -c "ss -tln | grep -q ':22 '" >/dev/null 2>&1 && KDE_REBOOT_SSH_UP=true
+      [[ "$KDE_REBOOT_RDP_UP" != true ]] && ct_exec bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1 && KDE_REBOOT_RDP_UP=true
+      [[ "$KDE_REBOOT_SSH_UP" == true && "$KDE_REBOOT_RDP_UP" == true ]] && break
+      sleep 1
+    done
+    assert_eq "sshd listens on :22 after in-container KDE Restart" "true" "$KDE_REBOOT_SSH_UP"
+    assert_eq "krdpserver listens on :3389 after in-container KDE Restart" "true" "$KDE_REBOOT_RDP_UP"
+  fi
+
+  # 8c. Verify host-initiated incus restart
+  if incus restart "$TARGET_CONTAINER" >/dev/null 2>&1; then
+    SSH_UP=false
+    RDP_UP=false
+    for _ in $(seq 1 30); do
+      [[ "$SSH_UP" != true ]] && ct_exec bash -c "ss -tln | grep -q ':22 '" >/dev/null 2>&1 && SSH_UP=true
+      [[ "$RDP_UP" != true ]] && ct_exec bash -c "ss -tln | grep -q ':3389 '" >/dev/null 2>&1 && RDP_UP=true
+      [[ "$SSH_UP" == true && "$RDP_UP" == true ]] && break
+      sleep 1
+    done
+    assert_eq "sshd listens on :22 after reboot" "true" "$SSH_UP"
+    assert_eq "krdpserver listens on :3389 after reboot" "true" "$RDP_UP"
+    if [[ "$EXPECTED_HOST_TIMEZONE" == true && -n "$HOST_TZ_DETECTED" ]]; then
+      assert_eq "container timezone (${HOST_TZ_DETECTED}) persists after reboot" \
+        "$HOST_TZ_DETECTED" \
+        "$(ct_exec timedatectl show -p Timezone --value 2>/dev/null | tr -d '\r' || true)"
+    fi
+  else
+    fail "restart container for boot persistence check" "incus restart failed"
+  fi
 fi
 
 print_summary "Integration Tests"

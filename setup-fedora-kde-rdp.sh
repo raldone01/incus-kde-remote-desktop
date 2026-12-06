@@ -2683,7 +2683,33 @@ EOF
 
 printf '%s\n' "$KWIN_OUTPUT_CONFIG_JSON" > "/home/${USERNAME}/.config/kwinoutputconfig.json"
 
-# Systemd user service that starts the KDE Plasma Wayland session on container boot
+# Allow the container desktop user to reboot/power off the container from the
+# headless Plasma session (which runs under a lingering systemd --user manager
+# with no active logind seat session, so polkit would otherwise challenge and
+# reject non-interactive plasma-shutdown / unprivileged systemctl reboot calls).
+mkdir -p /etc/polkit-1/rules.d
+cat <<EOF > /etc/polkit-1/rules.d/50-container-power.rules
+polkit.addRule(function(action, subject) {
+    if (subject.user === "${USERNAME}" &&
+        (action.id === "org.freedesktop.login1.reboot" ||
+         action.id === "org.freedesktop.login1.reboot-multiple-sessions" ||
+         action.id === "org.freedesktop.login1.reboot-ignore-inhibit" ||
+         action.id === "org.freedesktop.login1.power-off" ||
+         action.id === "org.freedesktop.login1.power-off-multiple-sessions" ||
+         action.id === "org.freedesktop.login1.power-off-ignore-inhibit" ||
+         action.id === "org.freedesktop.login1.halt" ||
+         action.id === "org.freedesktop.login1.halt-multiple-sessions" ||
+         action.id === "org.freedesktop.login1.halt-ignore-inhibit" ||
+         action.id === "org.freedesktop.login1.set-wall-message")) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+chmod 644 /etc/polkit-1/rules.d/50-container-power.rules
+
+# Systemd user service that starts the KDE Plasma Wayland session on container boot.
+# Restart=always ensures logging out of Plasma cleanly restarts the headless session
+# and KRdp (like returning to a display manager) instead of leaving port 3389 dead.
 cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/plasma-headless-session.service"
 [Unit]
 Description=Headless KDE Plasma Wayland Session
@@ -2697,7 +2723,7 @@ Environment=KDE_SESSION_VERSION=6
 Environment=DESKTOP_SESSION=plasma
 Environment=QT_QPA_PLATFORM=wayland
 ExecStart=/usr/bin/startplasma-wayland
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]

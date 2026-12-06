@@ -566,6 +566,10 @@ assert_contains "configure_container_timezone sets timezone via timedatectl with
 assert_contains "render_kwin_output_config function present" "$SCRIPT_TEXT" "render_kwin_output_config()"
 assert_contains "pre-seeds kwinoutputconfig.json for virtual display scaling" "$SCRIPT_TEXT" "/.config/kwinoutputconfig.json"
 assert_not_contains "kwin_wayland_wrapper --virtual does not pass --scale" "$SCRIPT_TEXT" "kwin_wayland_wrapper --xwayland --virtual --width \${WIDTH} --height \${HEIGHT} --scale"
+assert_contains "polkit power rule installed for headless container reboot/poweroff" "$SCRIPT_TEXT" "/etc/polkit-1/rules.d/50-container-power.rules"
+assert_contains "polkit power rule grants org.freedesktop.login1.reboot" "$SCRIPT_TEXT" 'action.id === "org.freedesktop.login1.reboot"'
+assert_contains "polkit power rule grants org.freedesktop.login1.power-off" "$SCRIPT_TEXT" 'action.id === "org.freedesktop.login1.power-off"'
+assert_contains "plasma-headless-session.service uses Restart=always for logout recovery" "$SCRIPT_TEXT" "Restart=always"
 assert_contains ".gitignore ignores .rpm-cache/" "$(cat "${REPO_ROOT}/.gitignore" 2>/dev/null || true)" ".rpm-cache/"
 
 section "KDE Virtual Output Scale & Fractional Scale (KWin)"
