@@ -1100,7 +1100,40 @@ cmake --install "${BUILD_ROOT}/kpipewire-build"
 cat <<'EOF' > /etc/ld.so.conf.d/00-kpipewire-vulkan.conf
 /usr/local/lib64
 EOF
+
+# Persist /usr/local/lib64 precedence across every container boot: on NVIDIA containers
+# (nvidia.runtime=true), Incus's nvidia-container-cli hook runs `ldconfig` with /usr/lib64
+# as a positional arg before PID 1 starts (putting /usr/lib64 ahead of ld.so.conf.d), and
+# systemd's built-in ldconfig.service is skipped. Running plain `ldconfig -X` at early boot
+# restores /usr/local/lib64 precedence while preserving all host-mounted NVIDIA libraries.
+cat <<'EOF' > /etc/systemd/system/kpipewire-vulkan-ldconfig.service
+[Unit]
+Description=Rebuild ld.so.cache so /usr/local/lib64 kpipewire override precedes /usr/lib64
+DefaultDependencies=no
+After=local-fs.target systemd-confext.service systemd-tmpfiles-setup.service ldconfig.service
+Before=sysinit.target systemd-update-done.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/etc/ld.so.conf.d/00-kpipewire-vulkan.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/ldconfig -X
+
+[Install]
+WantedBy=sysinit.target
+EOF
+systemctl daemon-reload
 ldconfig
+systemctl enable --now kpipewire-vulkan-ldconfig.service
+
+# Verify ldconfig -p resolves libKPipeWireRecord.so.6 to /usr/local/lib64
+KPW_RESOLVED="$(ldconfig -p | awk '/libKPipeWireRecord\.so\.6 /{print $NF; exit}')"
+if [[ "$KPW_RESOLVED" != "/usr/local/lib64/libKPipeWireRecord.so.6" ]]; then
+  echo "ERROR: ldconfig -p resolved libKPipeWireRecord.so.6 to '${KPW_RESOLVED:-<none>}' instead of /usr/local/lib64/libKPipeWireRecord.so.6" >&2
+  ldconfig -p | grep 'libKPipeWireRecord\.so\.6' >&2 || true
+  exit 1
+fi
 
 # Verify libKPipeWireRecord.so.6 resolves FFmpeg libraries from KPIPEWIRE_VULKAN_FFMPEG_PREFIX
 KPW_LDD="$(ldd /usr/local/lib64/libKPipeWireRecord.so.6)"
@@ -1111,6 +1144,19 @@ for avlib in libavcodec libavfilter libavutil libavformat libswscale; do
     exit 1
   fi
 done
+
+# Verify /usr/bin/krdpserver resolves libKPipeWireRecord.so.6 and libavcodec.so from the overrides
+KRDP_LDD="$(ldd /usr/bin/krdpserver)"
+if ! grep -Fq "libKPipeWireRecord.so.6 => /usr/local/lib64/libKPipeWireRecord.so.6" <<<"$KRDP_LDD"; then
+  echo "ERROR: /usr/bin/krdpserver does not resolve libKPipeWireRecord.so.6 to /usr/local/lib64/libKPipeWireRecord.so.6" >&2
+  printf '%s\n' "$KRDP_LDD" >&2
+  exit 1
+fi
+if ! grep -Fq "${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64/libavcodec.so" <<<"$KRDP_LDD"; then
+  echo "ERROR: /usr/bin/krdpserver does not resolve libavcodec.so from ${KPIPEWIRE_VULKAN_FFMPEG_PREFIX}/lib64/" >&2
+  printf '%s\n' "$KRDP_LDD" >&2
+  exit 1
+fi
 REMOTE_EOF
 }
 # <<< END WORKAROUND: kpipewire-vulkan

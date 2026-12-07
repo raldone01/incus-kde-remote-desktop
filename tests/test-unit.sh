@@ -534,6 +534,12 @@ assert_contains "kpipewire-vulkan builds local FFmpeg from upstream git" "$SCRIP
 assert_contains "kpipewire-vulkan enables Vulkan, VA-API, libdrm, x264, openh264 in FFmpeg-git" "$SCRIPT_TEXT" "--enable-libopenh264"
 assert_contains "kpipewire-vulkan installs real SPIR-V compiler tools for scale_vulkan" "$SCRIPT_TEXT" "glslang glslc spirv-headers-devel"
 assert_contains "kpipewire-vulkan installs real openh264-devel and x264-devel" "$SCRIPT_TEXT" "x264-devel openh264 openh264-devel"
+assert_contains "kpipewire-vulkan installs early-boot ldconfig persistence service" "$SCRIPT_TEXT" "/etc/systemd/system/kpipewire-vulkan-ldconfig.service"
+assert_contains "kpipewire-vulkan-ldconfig.service runs plain ldconfig -X" "$SCRIPT_TEXT" "ExecStart=/usr/sbin/ldconfig -X"
+assert_contains "kpipewire-vulkan-ldconfig.service ordered before sysinit.target" "$SCRIPT_TEXT" "Before=sysinit.target systemd-update-done.service shutdown.target"
+assert_contains "kpipewire-vulkan-ldconfig.service enabled for sysinit.target" "$SCRIPT_TEXT" "systemctl enable --now kpipewire-vulkan-ldconfig.service"
+assert_contains "kpipewire-vulkan verifies ldconfig -p resolves libKPipeWireRecord.so.6 to /usr/local/lib64" "$SCRIPT_TEXT" 'if [[ "$KPW_RESOLVED" != "/usr/local/lib64/libKPipeWireRecord.so.6" ]]; then'
+assert_contains "kpipewire-vulkan verifies krdpserver resolves libKPipeWireRecord.so.6 from /usr/local/lib64" "$SCRIPT_TEXT" 'libKPipeWireRecord.so.6 => /usr/local/lib64/libKPipeWireRecord.so.6'
 assert_not_contains "kpipewire-vulkan does not use dummy pwplay_PATH=/bin/true" "$SCRIPT_TEXT" "pwplay_PATH=/bin/true"
 assert_not_contains "kpipewire-vulkan does not install dummy noopenh264" "$SCRIPT_TEXT" "noopenh264"
 assert_not_contains "core KDE Plasma install does not suppress weak dependencies" "$SCRIPT_TEXT" "install_weak_deps=False"

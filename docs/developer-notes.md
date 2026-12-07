@@ -157,6 +157,6 @@ Once upstream Fedora FFmpeg and `kpipewire` ship Vulkan Video encoding:
 1. Delete the marked sections (and the `--workaround-kpipewire-vulkan` / `--kpipewire-vulkan-*` help/summary lines) from `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh`.
 2. On existing containers, revert to Fedora's packaged `kpipewire`:
    ```bash
-   incus exec <container> -- bash -c 'rm -rf /usr/local/ffmpeg-git /etc/ld.so.conf.d/00-kpipewire-vulkan.conf /usr/local/lib64/libKPipeWire* && ldconfig'
+   incus exec <container> -- bash -c 'systemctl disable --now kpipewire-vulkan-ldconfig.service 2>/dev/null || true; rm -rf /etc/systemd/system/kpipewire-vulkan-ldconfig.service /usr/local/ffmpeg-git /etc/ld.so.conf.d/00-kpipewire-vulkan.conf /usr/local/lib64/libKPipeWire* && systemctl daemon-reload && ldconfig'
    incus exec <container> -- systemctl --user -M <username>@ restart app-org.kde.krdpserver.service
    ```
