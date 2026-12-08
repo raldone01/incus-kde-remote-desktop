@@ -2437,6 +2437,7 @@ REMOTE_EOF
       git \
       fastfetch \
       htop \
+      netstat \
       uv \
       conda \
       mamba \
