@@ -45,6 +45,7 @@ assert_contains "--help documents --kpipewire-vulkan-path" "$HELP_OUT" "--kpipew
 assert_contains "--help documents --print-command" "$HELP_OUT" "--print-command"
 assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
+assert_contains "--help documents --memlock" "$HELP_OUT" "--memlock"
 assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
 assert_contains "--help documents --egress-only" "$HELP_OUT" "--egress-only"
 assert_contains "--help documents --rpm-cache" "$HELP_OUT" "--rpm-cache"
@@ -222,8 +223,17 @@ assert_eq "custom name, user, proxy ports, and repeatable flags" \
   "$(run_sourced 'parse_args -n devbox -u alice --proxy-rdp-host-port 3389 --proxy-ssh-host-port 2222 -l 127.0.0.1 -k k1 -k k2 --gpu id:0,id:1; printf "%s|%s|%s|%s|%s|%s|%s" "$CONTAINER_NAME" "$USERNAME" "$PROXY_RDP_HOST_PORT" "$PROXY_SSH_HOST_PORT" "$LISTEN_ADDRESS" "${#AUTHORIZED_KEY_INPUTS[@]}" "${GPU_SPECS[*]}"')"
 
 assert_eq "resource limits and egress-only flags parse cleanly" \
-  "4|8GiB|40GiB|true" \
-  "$(run_sourced 'parse_args --cpu 4 --memory 8GiB --storage 40GiB --egress-only; printf "%s|%s|%s|%s" "$CPU_LIMIT" "$MEMORY_LIMIT" "$STORAGE_LIMIT" "$EGRESS_ONLY"')"
+  "4|8GiB|214748364800|40GiB|true" \
+  "$(run_sourced 'parse_args --cpu 4 --memory 8GiB --memlock 214748364800 --storage 40GiB --egress-only; printf "%s|%s|%s|%s|%s" "$CPU_LIMIT" "$MEMORY_LIMIT" "$MEMLOCK_LIMIT" "$STORAGE_LIMIT" "$EGRESS_ONLY"')"
+
+PRINTED_MEMLOCK_CMD="$("$SETUP_SCRIPT" --print-command --no-gpu --memlock 214748364800)"
+assert_contains "--print-command outputs --memlock when specified" "$PRINTED_MEMLOCK_CMD" "--memlock 214748364800"
+assert_eq "--print-command --memlock round-trips back into parse_args" \
+  "214748364800" \
+  "$(run_sourced "eval \"set -- ${PRINTED_MEMLOCK_CMD}\"; shift; parse_args \"\$@\"; validate_inputs; printf '%s' \"\$RESOLVED_MEMLOCK_LIMIT\"")"
+
+assert_fails "parse_args rejects missing argument value for --memlock" \
+  run_sourced 'parse_args --memlock'
 
 assert_eq "rpm-cache defaults to disabled" \
   "false||" \
@@ -295,10 +305,44 @@ assert_fails "validate_inputs rejects out-of-range SSH proxy port" \
   run_sourced 'parse_args --proxy-ssh-host-port 0; validate_inputs'
 assert_fails "validate_inputs rejects identical RDP and SSH proxy ports" \
   run_sourced 'parse_args --proxy-rdp-host-port 3389 --proxy-ssh-host-port 3389; validate_inputs'
-assert_succeeds "validate_inputs accepts valid CPU, memory, and storage limits" \
-  run_sourced 'parse_args --cpu 4 --memory 8GiB --storage 40GiB; validate_inputs'
+assert_succeeds "validate_inputs accepts valid CPU, memory, memlock, and storage limits" \
+  run_sourced 'parse_args --cpu 4 --memory 8GiB --memlock 214748364800 --storage 40GiB; validate_inputs'
 assert_succeeds "validate_inputs accepts CPU pin range and percentage memory limit" \
   run_sourced 'parse_args --cpu 0,2-3 --memory 50% --storage 100GB; validate_inputs'
+assert_eq "validate_inputs preserves raw byte memlock limit" "214748364800" \
+  "$(run_sourced 'parse_args --memlock 214748364800; validate_inputs; printf "%s" "$RESOLVED_MEMLOCK_LIMIT"')"
+assert_eq "validate_inputs converts GiB memlock limit to exact bytes" "214748364800" \
+  "$(run_sourced 'parse_args --memlock 200GiB; validate_inputs; printf "%s" "$RESOLVED_MEMLOCK_LIMIT"')"
+assert_eq "validate_inputs converts MiB and GB memlock limits to exact bytes" "67108864|100000000000" \
+  "$(run_sourced 'parse_args --memlock 64MiB; validate_inputs; a="$RESOLVED_MEMLOCK_LIMIT"; parse_args --memlock 100GB; validate_inputs; printf "%s|%s" "$a" "$RESOLVED_MEMLOCK_LIMIT"')"
+assert_eq "validate_inputs accepts unlimited memlock (case-insensitive)" "unlimited" \
+  "$(run_sourced 'parse_args --memlock UNLIMITED; validate_inputs; printf "%s" "$RESOLVED_MEMLOCK_LIMIT"')"
+assert_eq "validate_inputs accepts soft:hard memlock pairs with units and unlimited" "67108864:214748364800|67108864:unlimited" \
+  "$(run_sourced 'parse_args --memlock 64MiB:200GiB; validate_inputs; a="$RESOLVED_MEMLOCK_LIMIT"; parse_args --memlock 64MiB:unlimited; validate_inputs; printf "%s|%s" "$a" "$RESOLVED_MEMLOCK_LIMIT"')"
+assert_eq "validate_inputs accepts zero memlock limit" "0" \
+  "$(run_sourced 'parse_args --memlock 0; validate_inputs; printf "%s" "$RESOLVED_MEMLOCK_LIMIT"')"
+assert_fails "validate_inputs rejects percentage memlock limit" \
+  run_sourced 'parse_args --memlock 50%; validate_inputs'
+assert_fails "validate_inputs rejects negative memlock limit" \
+  run_sourced 'parse_args --memlock -1; validate_inputs'
+assert_fails "validate_inputs rejects invalid memlock limit" \
+  run_sourced 'parse_args --memlock lots; validate_inputs'
+assert_fails "validate_inputs rejects leading-zero memlock bytes" \
+  run_sourced 'parse_args --memlock 0123; validate_inputs'
+assert_fails "validate_inputs rejects memlock soft > hard" \
+  run_sourced 'parse_args --memlock 200GiB:64MiB; validate_inputs'
+assert_fails "validate_inputs rejects memlock unlimited:finite" \
+  run_sourced 'parse_args --memlock unlimited:64MiB; validate_inputs'
+assert_fails "validate_inputs rejects malformed memlock colon syntax" \
+  run_sourced 'parse_args --memlock 1:2:3; validate_inputs'
+assert_fails "validate_inputs rejects empty soft side in memlock" \
+  run_sourced 'parse_args --memlock :64MiB; validate_inputs'
+assert_fails "validate_inputs rejects empty hard side in memlock" \
+  run_sourced 'parse_args --memlock 64MiB:; validate_inputs'
+assert_fails "validate_inputs rejects overflowing memlock byte count" \
+  run_sourced 'parse_args --memlock 18446744073709551616; validate_inputs'
+assert_fails "validate_inputs rejects overflowing memlock unit size" \
+  run_sourced 'parse_args --memlock 9999EiB; validate_inputs'
 assert_fails "validate_inputs rejects zero CPU limit" \
   run_sourced 'parse_args --cpu 0; validate_inputs'
 assert_fails "validate_inputs rejects invalid CPU limit" \
@@ -499,6 +543,7 @@ assert_contains "openssh-server installed in core packages" "$SCRIPT_TEXT" "open
 assert_contains "plasma-discover installed in core packages" "$SCRIPT_TEXT" "    plasma-discover \\"
 assert_contains "plasma-discover-packagekit installed in core packages" "$SCRIPT_TEXT" "    plasma-discover-packagekit \\"
 assert_contains "plasma-discover-flatpak installed in core packages" "$SCRIPT_TEXT" "    plasma-discover-flatpak \\"
+assert_contains "Flathub Flatpak remote configured when flatpak is installed" "$SCRIPT_TEXT" "flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
 assert_contains "fedora-appstream-metadata installed in core packages" "$SCRIPT_TEXT" "    fedora-appstream-metadata \\"
 assert_contains "ffmpeg-free installed in core packages" "$SCRIPT_TEXT" "  ffmpeg-free \\"
 assert_contains "install_vscode function present" "$SCRIPT_TEXT" "install_vscode()"

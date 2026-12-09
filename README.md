@@ -128,6 +128,7 @@ incus delete -f fedora-kde-rdp
 | `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for optional host proxy devices |
 | `--cpu <limit>` | `CPU_LIMIT` | *(unlimited)* | Incus CPU limit (`limits.cpu`), e.g. `4`, `0-3`, or `0,2-3` |
 | `--memory <limit>` | `MEMORY_LIMIT` | *(unlimited)* | Incus memory limit (`limits.memory`), e.g. `8GiB`, `4096MiB`, or `50%` |
+| `--memlock <limit>` | `MEMLOCK_LIMIT` | *(container default)* | Incus kernel memlock limit (`limits.kernel.memlock`): bytes (e.g. `214748364800`), size with unit (e.g. `200GiB`, converted to bytes), `unlimited`, or `soft:hard` |
 | `--storage <size>` | `STORAGE_LIMIT` | *(unlimited)* | Incus root disk storage quota (`root size`), e.g. `40GiB` or `100GB` |
 | `--egress-only` / `--no-egress-only` | `EGRESS_ONLY=true\|false` | `false` | Attach / skip a host-enforced Incus Network ACL (`egress-public-only`) blocking egress to private/non-public IPv4 & IPv6 ranges while allowing public internet egress and inbound SSH/RDP |
 | `--gpu <spec>` | `GPU_SPEC` | `all` | Repeatable/comma-separated GPU passthrough: `all`, `none`, `nvidia`, `nvidia:<idx\|pci\|uuid>`, `pci:<addr>`, `id:<N>` |

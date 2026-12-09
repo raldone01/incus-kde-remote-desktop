@@ -92,7 +92,7 @@ Anything after `--` is forwarded directly to `setup-fedora-kde-rdp.sh` when prov
 
 ```bash
 ./tests/run-tests.sh -- --no-vscode --no-dev-tools
-./tests/run-tests.sh -- --cpu 4 --memory 8GiB --storage 50GiB --egress-only
+./tests/run-tests.sh -- --cpu 4 --memory 8GiB --memlock 200GiB --storage 50GiB --egress-only
 ./tests/run-tests.sh --all -- --workaround-kpipewire-vulkan
 ```
 

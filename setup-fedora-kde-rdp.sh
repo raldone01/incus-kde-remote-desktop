@@ -27,6 +27,8 @@ GPU_SPEC="${GPU_SPEC:-all}"
 VAAPI_SPEC="${VAAPI_SPEC:-auto}"
 CPU_LIMIT="${CPU_LIMIT:-}"
 MEMORY_LIMIT="${MEMORY_LIMIT:-}"
+MEMLOCK_LIMIT="${MEMLOCK_LIMIT:-}"
+RESOLVED_MEMLOCK_LIMIT=""
 STORAGE_LIMIT="${STORAGE_LIMIT:-}"
 EGRESS_ONLY="${EGRESS_ONLY:-false}"
 EGRESS_ONLY_ACL_NAME="${EGRESS_ONLY_ACL_NAME:-egress-public-only}"
@@ -92,6 +94,9 @@ Options:
   -l, --listen-address <addr>     Host bind address for optional host proxies (default: ${LISTEN_ADDRESS})
       --cpu <limit>               Incus CPU limit (e.g. 4, 0-3, 0,2-3; default: unlimited)
       --memory <limit>            Incus memory limit (e.g. 8GiB, 4096MiB, 50%; default: unlimited)
+      --memlock <limit>           Incus kernel memlock limit (limits.kernel.memlock): bytes
+                                  (e.g. 214748364800), size with unit (e.g. 200GiB), unlimited,
+                                  or soft:hard (default: container default)
       --storage <size>            Incus root disk size quota (e.g. 40GiB, 100GB; default: unlimited)
       --egress-only / --no-egress-only
                                   Attach / skip a host-enforced Incus Network ACL blocking egress to
@@ -161,10 +166,10 @@ Options:
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
   PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
-  CPU_LIMIT, MEMORY_LIMIT, STORAGE_LIMIT, EGRESS_ONLY, EGRESS_ONLY_ACL_NAME,
-  HOST_TIMEZONE, RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES, DOWNLOAD_RETRY_DELAY,
-  INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS, INSTALL_VSCODE,
-  INSTALL_ANTIGRAVITY, INSTALL_BROWSERS, INSTALL_NONFREE_FFMPEG,
+  CPU_LIMIT, MEMORY_LIMIT, MEMLOCK_LIMIT, STORAGE_LIMIT, EGRESS_ONLY,
+  EGRESS_ONLY_ACL_NAME, HOST_TIMEZONE, RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES,
+  DOWNLOAD_RETRY_DELAY, INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS,
+  INSTALL_VSCODE, INSTALL_ANTIGRAVITY, INSTALL_BROWSERS, INSTALL_NONFREE_FFMPEG,
   WORKAROUND_INCUS_4543, WORKAROUND_KPIPEWIRE_VULKAN, KPIPEWIRE_VULKAN_REPO,
   KPIPEWIRE_VULKAN_BRANCH, KPIPEWIRE_VULKAN_PATH, KPIPEWIRE_VULKAN_FFMPEG_REPO,
   SSH_AUTHORIZED_KEYS (newline-separated keys/paths),
@@ -1584,6 +1589,11 @@ parse_args() {
         MEMORY_LIMIT="$2"
         shift 2
         ;;
+      --memlock)
+        [[ $# -ge 2 ]] || err "Missing value for $1"
+        MEMLOCK_LIMIT="$2"
+        shift 2
+        ;;
       --storage)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         STORAGE_LIMIT="$2"
@@ -1767,6 +1777,81 @@ parse_args() {
   fi
 }
 
+normalize_memlock_part() {
+  local raw="$1"
+  local lower="${raw,,}"
+  if [[ "$lower" == "unlimited" ]]; then
+    printf 'unlimited\n'
+    return 0
+  fi
+
+  if [[ "$raw" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    local max_u64="18446744073709551615"
+    if ((${#raw} > ${#max_u64})) || { ((${#raw} == ${#max_u64})) && [[ "$raw" > "$max_u64" ]]; }; then
+      return 1
+    fi
+    printf '%s\n' "$raw"
+    return 0
+  fi
+
+  if [[ "$raw" =~ ^(0|[1-9][0-9]*)([KkMmGgTtPpEe][iI]?[Bb]|[Bb])$ ]]; then
+    local num="${BASH_REMATCH[1]}"
+    local unit="${BASH_REMATCH[2],,}"
+    local mult=1
+    case "$unit" in
+      b) mult=1 ;;
+      kb) mult=1000 ;;
+      kib) mult=1024 ;;
+      mb) mult=1000000 ;;
+      mib) mult=1048576 ;;
+      gb) mult=1000000000 ;;
+      gib) mult=1073741824 ;;
+      tb) mult=1000000000000 ;;
+      tib) mult=1099511627776 ;;
+      pb) mult=1000000000000000 ;;
+      pib) mult=1125899906842624 ;;
+      eb) mult=1000000000000000000 ;;
+      eib) mult=1152921504606846976 ;;
+      *) return 1 ;;
+    esac
+    local max_i64=9223372036854775807
+    local max_num=$((max_i64 / mult))
+    if ((${#num} > ${#max_num})) || { ((${#num} == ${#max_num})) && [[ "$num" > "$max_num" ]]; }; then
+      return 1
+    fi
+    printf '%s\n' "$((num * mult))"
+    return 0
+  fi
+
+  return 1
+}
+
+normalize_memlock_limit() {
+  local raw="$1"
+  if [[ "$raw" == *:* ]]; then
+    local soft_raw="${raw%%:*}"
+    local hard_raw="${raw#*:}"
+    if [[ -z "$soft_raw" || -z "$hard_raw" || "$hard_raw" == *:* ]]; then
+      return 1
+    fi
+    local soft_val hard_val
+    soft_val="$(normalize_memlock_part "$soft_raw")" || return 1
+    hard_val="$(normalize_memlock_part "$hard_raw")" || return 1
+    if [[ "$soft_val" == "unlimited" && "$hard_val" != "unlimited" ]]; then
+      return 1
+    fi
+    if [[ "$soft_val" != "unlimited" && "$hard_val" != "unlimited" ]]; then
+      if ((${#soft_val} > ${#hard_val})) || { ((${#soft_val} == ${#hard_val})) && [[ "$soft_val" > "$hard_val" ]]; }; then
+        return 1
+      fi
+    fi
+    printf '%s:%s\n' "$soft_val" "$hard_val"
+    return 0
+  fi
+
+  normalize_memlock_part "$raw"
+}
+
 validate_inputs() {
   [[ "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] ||
     err "Invalid container name '$CONTAINER_NAME'. Use letters, digits, and hyphens."
@@ -1807,6 +1892,12 @@ validate_inputs() {
   if [[ -n "$MEMORY_LIMIT" ]]; then
     [[ "$MEMORY_LIMIT" =~ ^([1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])|[1-9][0-9]?%|100%)$ ]] ||
       err "Invalid --memory '$MEMORY_LIMIT'. Use a size with unit (e.g. 8GiB, 4096MiB) or percentage (e.g. 50%)."
+  fi
+
+  RESOLVED_MEMLOCK_LIMIT=""
+  if [[ -n "$MEMLOCK_LIMIT" ]]; then
+    RESOLVED_MEMLOCK_LIMIT="$(normalize_memlock_limit "$MEMLOCK_LIMIT")" ||
+      err "Invalid --memlock '$MEMLOCK_LIMIT'. Use bytes (e.g. 214748364800), a size with unit (e.g. 200GiB), 'unlimited', or soft:hard (soft <= hard)."
   fi
 
   if [[ -n "$STORAGE_LIMIT" ]]; then
@@ -1984,6 +2075,9 @@ print_resolved_command() {
   fi
   if [[ -n "$MEMORY_LIMIT" ]]; then
     cmd+=(--memory "$MEMORY_LIMIT")
+  fi
+  if [[ -n "$MEMLOCK_LIMIT" ]]; then
+    cmd+=(--memlock "$MEMLOCK_LIMIT")
   fi
   if [[ -n "$STORAGE_LIMIT" ]]; then
     cmd+=(--storage "$STORAGE_LIMIT")
@@ -2181,7 +2275,7 @@ main() {
   retry_cmd "Initialize Fedora ${FEDORA_VERSION} container" \
     incus init "images:fedora/${FEDORA_VERSION}" "$CONTAINER_NAME"
 
-  # Apply optional Incus CPU, memory, and root disk storage limits before first boot
+  # Apply optional Incus CPU, memory, kernel memlock, and root disk storage limits before first boot
   if [[ -n "$CPU_LIMIT" ]]; then
     log "Setting CPU limit (limits.cpu=${CPU_LIMIT})..."
     incus config set "$CONTAINER_NAME" "limits.cpu=${CPU_LIMIT}"
@@ -2189,6 +2283,10 @@ main() {
   if [[ -n "$MEMORY_LIMIT" ]]; then
     log "Setting memory limit (limits.memory=${MEMORY_LIMIT})..."
     incus config set "$CONTAINER_NAME" "limits.memory=${MEMORY_LIMIT}"
+  fi
+  if [[ -n "$RESOLVED_MEMLOCK_LIMIT" ]]; then
+    log "Setting kernel memlock limit (limits.kernel.memlock=${RESOLVED_MEMLOCK_LIMIT})..."
+    incus config set "$CONTAINER_NAME" "limits.kernel.memlock=${RESOLVED_MEMLOCK_LIMIT}"
   fi
   if [[ -n "$STORAGE_LIMIT" ]]; then
     log "Setting root disk storage quota (root size=${STORAGE_LIMIT})..."
@@ -2395,6 +2493,12 @@ main() {
     ca-certificates \
     tzdata \
     "${CORE_EXTRA_PKGS[@]}"
+
+  if incus exec "$CONTAINER_NAME" -- bash -c 'command -v flatpak >/dev/null 2>&1'; then
+    log "Adding Flathub Flatpak remote..."
+    retry_cmd "Add Flathub Flatpak remote" \
+      incus exec "$CONTAINER_NAME" -- flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  fi
 
   # >>> BEGIN WORKAROUND: kpipewire-vulkan
   if [[ "$WORKAROUND_KPIPEWIRE_VULKAN" == true ]]; then
@@ -2999,7 +3103,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
   RDP service    : container:3389 (host proxy: ${RDP_PROXY_SUMMARY})
   SSH service    : container:22   (host proxy: ${SSH_PROXY_SUMMARY})
-  Resource limits: cpu=${CPU_LIMIT:-unlimited}, memory=${MEMORY_LIMIT:-unlimited}, storage=${STORAGE_LIMIT:-unlimited}
+  Resource limits: cpu=${CPU_LIMIT:-unlimited}, memory=${MEMORY_LIMIT:-unlimited}, memlock=${RESOLVED_MEMLOCK_LIMIT:-default}, storage=${STORAGE_LIMIT:-unlimited}
   Network egress : $([[ "$EGRESS_ONLY" == true ]] && printf 'public-only (ACL: %s)' "$EGRESS_ONLY_ACL_NAME" || printf 'unrestricted')
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   VA-API         : ${VAAPI_SUMMARY}

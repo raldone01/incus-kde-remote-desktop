@@ -184,7 +184,7 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   [[ -n "$TEST_RDP_PROXY_PORT" ]] && PROVISION_CMD+=(--proxy-rdp-host-port "$TEST_RDP_PROXY_PORT" -l 127.0.0.1)
   [[ -n "$TEST_SSH_PROXY_PORT" ]] && PROVISION_CMD+=(--proxy-ssh-host-port "$TEST_SSH_PROXY_PORT")
   if [[ "$SKIP_LIMITS" != true ]]; then
-    PROVISION_CMD+=(--cpu 2 --memory 4GiB --storage 40GiB --egress-only)
+    PROVISION_CMD+=(--cpu 2 --memory 4GiB --memlock 64MiB --storage 40GiB --egress-only)
   fi
   if [[ ${#PROVISION_EXTRA_ARGS[@]} -gt 0 ]]; then
     PROVISION_CMD+=("${PROVISION_EXTRA_ARGS[@]}")
@@ -371,6 +371,13 @@ CT_KWIN_EOF
       fail "container KDE kwin_wayland accepts scale ${test_scale}" "${KWIN_CT_CHECK:-kscreen-doctor -j did not produce output}"
     fi
   done
+
+  if ct_exec bash -c 'command -v flatpak >/dev/null 2>&1'; then
+    FLATPAK_REMOTES="$(ct_exec flatpak remotes --columns=name 2>/dev/null || true)"
+    assert_contains "Flathub Flatpak remote configured" "$FLATPAK_REMOTES" "flathub"
+  else
+    skip "Flathub Flatpak remote check" "'flatpak' is not installed inside container"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -529,6 +536,24 @@ else
     fi
   else
     skip "memory limit check" "container has no limits.memory configured (--memory)"
+  fi
+
+  CFG_MEMLOCK="$(incus config get "$TARGET_CONTAINER" limits.kernel.memlock 2>/dev/null || true)"
+  if [[ -n "$CFG_MEMLOCK" ]]; then
+    CT_PID1_MEMLOCK="$(ct_exec bash -c "awk '/^Max locked memory/ {print \$4 \":\" \$5}' /proc/1/limits" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$CFG_MEMLOCK" == *:* ]]; then
+      EXPECTED_MEMLOCK="$CFG_MEMLOCK"
+    else
+      EXPECTED_MEMLOCK="${CFG_MEMLOCK}:${CFG_MEMLOCK}"
+    fi
+    if [[ -n "$CT_PID1_MEMLOCK" ]]; then
+      assert_eq "memlock limit enforced on container PID 1 (limits.kernel.memlock=${CFG_MEMLOCK})" \
+        "$EXPECTED_MEMLOCK" "$CT_PID1_MEMLOCK"
+    else
+      pass "memlock limit configured on container (limits.kernel.memlock=${CFG_MEMLOCK})"
+    fi
+  else
+    skip "memlock limit check" "container has no limits.kernel.memlock configured (--memlock)"
   fi
 
   CFG_STORAGE="$(incus config device get "$TARGET_CONTAINER" root size 2>/dev/null || true)"
