@@ -121,7 +121,8 @@ Options:
                                   enabled when an NVIDIA GPU is passed through)
       --dev-tools / --no-dev-tools
                                   Install / skip dev & build tools (ssh-agent, git, fastfetch, htop,
-                                  Rust, uv, conda/mamba, C/C++ build tools; default: --dev-tools)
+                                  Rust, Node.js/npm/nvm, uv, conda/mamba, C/C++ build tools;
+                                  default: --dev-tools)
       --vscode / --no-vscode      Install / skip Visual Studio Code inside the container (default: --vscode)
       --antigravity / --no-antigravity
                                   Install / skip Google Antigravity App (/opt/antigravity + desktop
@@ -1536,6 +1537,49 @@ install_antigravity_cli() {
     incus exec "$ct" -- su - "$user" -c "$cli_script"
 }
 
+install_nvm() {
+  local ct="$1" user="$2"
+  if [[ "$INSTALL_DEV_TOOLS" != true ]]; then
+    return 0
+  fi
+
+  log "Installing nvm and default Node.js LTS (with npm) for '${user}'..."
+  local nvm_script
+  nvm_script="$(
+    cat <<'NVM_EOF'
+set -euo pipefail
+export NVM_DIR="$HOME/.nvm"
+NVM_TAG="$(git ls-remote --tags --sort=-v:refname https://github.com/nvm-sh/nvm.git 'v*' | awk -F/ '!/\^\{\}$/ {print $NF; exit}')"
+if [[ -z "$NVM_TAG" ]]; then
+  echo "ERROR: Failed to discover latest nvm release tag from GitHub." >&2
+  exit 1
+fi
+rm -rf "$NVM_DIR"
+git clone --depth 1 --branch "$NVM_TAG" https://github.com/nvm-sh/nvm.git "$NVM_DIR"
+# nvm.sh is not nounset/errexit-clean; relax shell options while sourcing and running nvm
+set +euo pipefail
+# shellcheck source=/dev/null
+. "$NVM_DIR/nvm.sh"
+nvm install --lts && nvm alias default 'lts/*' && nvm use default
+nvm_rc=$?
+NODE_BIN="$(command -v node || true)"
+NPM_BIN="$(command -v npm || true)"
+set -euo pipefail
+if ((nvm_rc != 0)); then
+  echo "ERROR: nvm failed to install/activate Node.js LTS (rc=${nvm_rc})." >&2
+  exit "$nvm_rc"
+fi
+if [[ -z "$NODE_BIN" || "$NODE_BIN" != "$NVM_DIR/"* || -z "$NPM_BIN" ]]; then
+  echo "ERROR: nvm did not activate Node.js/npm under ${NVM_DIR} (node='${NODE_BIN}', npm='${NPM_BIN}')." >&2
+  exit 1
+fi
+ln -sfn "$(dirname "$NODE_BIN")" "$NVM_DIR/current-bin"
+NVM_EOF
+  )"
+  retry_cmd "Install nvm and Node.js LTS" \
+    incus exec "$ct" -- su - "$user" -c "$nvm_script"
+}
+
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1976,6 +2020,209 @@ render_kwin_output_config() {
         "name": "setups"
     }
 ]
+EOF
+}
+
+render_kwallet_init_script() {
+  cat <<'EOF'
+import hashlib
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+PBKDF2_ITERATIONS = 50000
+PBKDF2_KEYSIZE = 56
+SALT_SIZE = 56
+
+
+def find_kwallet_daemon():
+    for path in ("/usr/bin/ksecretd", "/usr/bin/kwalletd6"):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    raise RuntimeError("Neither /usr/bin/ksecretd nor /usr/bin/kwalletd6 is installed")
+
+
+def check_wallet_unlocked(daemon, env):
+    try:
+        if os.path.basename(daemon) == "ksecretd":
+            # Secret Service API provided by ksecretd (KF6 >= 6.14 / Fedora 45+)
+            res = subprocess.run(
+                [
+                    "busctl",
+                    "--user",
+                    "--auto-start=false",
+                    "get-property",
+                    "org.freedesktop.secrets",
+                    "/org/freedesktop/secrets/aliases/default",
+                    "org.freedesktop.Secret.Collection",
+                    "Locked",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                out = res.stdout.strip()
+                if out == "b false":
+                    return True
+                if out == "b true":
+                    return False
+        else:
+            # Legacy kwalletd6 D-Bus interface (older Plasma 6 releases)
+            res2 = subprocess.run(
+                [
+                    "busctl",
+                    "--user",
+                    "--auto-start=false",
+                    "call",
+                    "org.kde.kwalletd6",
+                    "/modules/kwalletd6",
+                    "org.kde.KWallet",
+                    "isOpen",
+                    "s",
+                    "kdewallet",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res2.returncode == 0:
+                out2 = res2.stdout.strip()
+                if out2 == "b true":
+                    return True
+                if out2 == "b false":
+                    return False
+    except subprocess.TimeoutExpired:
+        return None
+
+    return None
+
+
+def main():
+    password = sys.stdin.buffer.read()
+    if not password:
+        raise RuntimeError("Empty password provided on stdin for KWallet initialization")
+
+    daemon = find_kwallet_daemon()
+    home = os.environ["HOME"]
+    config_dir = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    data_dir = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    kwallet_dir = os.path.join(data_dir, "kwalletd")
+
+    os.makedirs(config_dir, mode=0o700, exist_ok=True)
+    os.makedirs(kwallet_dir, mode=0o700, exist_ok=True)
+    os.chmod(kwallet_dir, 0o700)
+
+    kwalletrc_path = os.path.join(config_dir, "kwalletrc")
+    if not os.path.exists(kwalletrc_path):
+        with open(kwalletrc_path, "w", encoding="utf-8") as f:
+            f.write("[Wallet]\nDefault Wallet=kdewallet\nEnabled=true\nFirst Use=false\n")
+        os.chmod(kwalletrc_path, 0o600)
+
+    salt_path = os.path.join(kwallet_dir, "kdewallet.salt")
+    kwl_path = os.path.join(kwallet_dir, "kdewallet.kwl")
+
+    if os.path.isfile(kwl_path) and os.path.isfile(salt_path) and os.path.getsize(salt_path) == SALT_SIZE:
+        with open(salt_path, "rb") as f:
+            salt = f.read()
+    else:
+        salt = os.urandom(SALT_SIZE)
+        with open(salt_path, "wb") as f:
+            f.write(salt)
+        os.chmod(salt_path, 0o600)
+
+    key = hashlib.pbkdf2_hmac("sha512", password, salt, PBKDF2_ITERATIONS, dklen=PBKDF2_KEYSIZE)
+
+    tmp_sock_dir = tempfile.mkdtemp(prefix="kwallet-init-")
+    proc = None
+    try:
+        os.chmod(tmp_sock_dir, 0o700)
+        sock_path = os.path.join(tmp_sock_dir, "kwallet.sock")
+
+        env = {
+            "HOME": home,
+            "USER": os.environ.get("USER", ""),
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "XDG_CONFIG_HOME": config_dir,
+            "XDG_DATA_HOME": data_dir,
+            "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", tmp_sock_dir),
+            "QT_QPA_PLATFORM": "offscreen",
+            "PAM_KWALLET5_LOGIN": sock_path,
+        }
+        if "DBUS_SESSION_BUS_ADDRESS" in os.environ:
+            env["DBUS_SESSION_BUS_ADDRESS"] = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+
+        r_fd, w_fd = os.pipe()
+        os.set_inheritable(r_fd, True)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        os.chmod(sock_path, 0o600)
+        srv.listen(5)
+        os.set_inheritable(srv.fileno(), True)
+
+        os.write(w_fd, key)
+        os.close(w_fd)
+
+        proc = subprocess.Popen(
+            [daemon, "--pam-login", str(r_fd), str(srv.fileno())],
+            pass_fds=(r_fd, srv.fileno()),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        os.close(r_fd)
+        srv.close()
+
+        cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        cli.connect(sock_path)
+        cli.sendall("".join(f"{k}={v}\n" for k, v in env.items()).encode("utf-8"))
+        cli.close()
+
+        deadline = time.monotonic() + 15.0
+        unlocked = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                _, err_out = proc.communicate(timeout=3)
+                raise RuntimeError(f"{daemon} exited early (rc={proc.returncode}): {err_out.strip()}")
+            state = check_wallet_unlocked(daemon, env)
+            if state is True and os.path.isfile(kwl_path) and os.path.getsize(kwl_path) > 0:
+                unlocked = True
+                break
+            if state is False:
+                unlocked = False
+                break
+            time.sleep(0.1)
+
+        if unlocked is False:
+            raise RuntimeError("KWallet did not unlock with the supplied password")
+        if unlocked is not True:
+            raise RuntimeError("Timed out waiting for KWallet initialization over D-Bus")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+        shutil.rmtree(tmp_sock_dir, ignore_errors=True)
+
+    if not os.path.isfile(kwl_path) or os.path.getsize(kwl_path) == 0:
+        raise RuntimeError(f"Expected non-empty KWallet file at {kwl_path}")
+    os.chmod(kwl_path, 0o600)
+    os.chmod(salt_path, 0o600)
+
+
+if __name__ == "__main__":
+    main()
 EOF
 }
 
@@ -2492,6 +2739,7 @@ main() {
     curl \
     ca-certificates \
     tzdata \
+    python3 \
     "${CORE_EXTRA_PKGS[@]}"
 
   if incus exec "$CONTAINER_NAME" -- bash -c 'command -v flatpak >/dev/null 2>&1'; then
@@ -2534,7 +2782,7 @@ REMOTE_EOF
   install_antigravity_app "$CONTAINER_NAME"
 
   if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
-    log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, and standard build tools)..."
+    log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, htop, Rust, Node.js/npm, uv, conda/mamba, and standard build tools)..."
     retry_cmd "Install dev and build tools" \
       incus exec "$CONTAINER_NAME" -- dnf install -y \
       openssh-clients \
@@ -2542,6 +2790,8 @@ REMOTE_EOF
       fastfetch \
       htop \
       netstat \
+      nodejs \
+      nodejs-npm \
       uv \
       conda \
       mamba \
@@ -2700,6 +2950,7 @@ chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME
 REMOTE_EOF
 
   install_antigravity_cli "$CONTAINER_NAME" "$USERNAME"
+  install_nvm "$CONTAINER_NAME" "$USERNAME"
 
   log "Setting password and SSH authorized_keys (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s)) for '${USERNAME}'..."
   incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
@@ -2707,8 +2958,9 @@ REMOTE_EOF
   rm -f "$TMP_USER_PASS_FILE" "$TMP_AUTH_KEYS_FILE"
 
   KWIN_OUTPUT_CONFIG_JSON="$(render_kwin_output_config "$WIDTH" "$HEIGHT" "$SCALE")"
+  KWALLET_INIT_SCRIPT="$(render_kwallet_init_script)"
 
-  log "Configuring headless KDE Plasma Wayland, KRdp (portal mode + PAM auth), hardened sshd, and Docker services..."
+  log "Configuring headless KDE Plasma Wayland, KWallet, KRdp (portal mode + PAM auth), hardened sshd, and Docker services..."
   incus exec "$CONTAINER_NAME" -- env \
     CONTAINER_NAME="$CONTAINER_NAME" \
     USERNAME="$USERNAME" \
@@ -2716,6 +2968,7 @@ REMOTE_EOF
     HEIGHT="$HEIGHT" \
     SCALE="$SCALE" \
     KWIN_OUTPUT_CONFIG_JSON="$KWIN_OUTPUT_CONFIG_JSON" \
+    KWALLET_INIT_SCRIPT="$KWALLET_INIT_SCRIPT" \
     INSTALL_DOCKER="$INSTALL_DOCKER" \
     INSTALL_CUDA="$INSTALL_CUDA" \
     INSTALL_DEV_TOOLS="$INSTALL_DEV_TOOLS" \
@@ -2725,11 +2978,11 @@ REMOTE_EOF
     bash -s <<'REMOTE_EOF'
 set -euo pipefail
 
-# Set the container user's Linux password from the temporary file, then remove it
+# Set the container user's Linux password from the temporary file, then remove it.
+# Keep USER_PASS in memory only long enough to also initialize KDE Wallet below.
 USER_PASS="$(tr -d '\r\n' < /tmp/.setup-user-pass)"
 rm -f /tmp/.setup-user-pass
 printf '%s:%s\n' "$USERNAME" "$USER_PASS" | chpasswd
-unset USER_PASS
 
 # Ensure SSH authorized_keys ownership/permissions and configure hardened key-only sshd on port 22
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.ssh"
@@ -2754,6 +3007,19 @@ if [[ "$INSTALL_DOCKER" == true ]]; then
   systemctl enable --now docker.service
 fi
 
+# Incus Fedora containers manage eth0 via systemd-networkd. KDE Plasma pulls in
+# NetworkManager as a dependency and enables it, causing NetworkManager to mark
+# eth0 as externally managed and stay in CONNECTED_LOCAL (limited connectivity).
+# That makes GLib GNetworkMonitor (PackageKit -> DNF cacheonly) and Qt6
+# QNetworkInformation (KDE Discover) treat the container as offline. Disable and
+# mask NetworkManager so GLib/Qt fall back to netlink monitoring over systemd-networkd.
+for nm_unit in NetworkManager.service NetworkManager-wait-online.service NetworkManager-dispatcher.service; do
+  if systemctl list-unit-files "$nm_unit" >/dev/null 2>&1; then
+    systemctl disable --now "$nm_unit" 2>/dev/null || true
+    systemctl mask "$nm_unit" 2>/dev/null || true
+  fi
+done
+
 # Expose CUDA PATH/CUDA_HOME inside the Plasma graphical user session
 if [[ "$INSTALL_CUDA" == true ]]; then
   cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/cuda.conf"
@@ -2762,8 +3028,11 @@ PATH=/usr/local/cuda/bin:${PATH}
 EOF
 fi
 
-# Wire up systemd user ssh-agent and ~/.cargo/bin for graphical and login shells
+# Wire up systemd user ssh-agent, ~/.cargo/bin, and nvm/npm global binaries for graphical and login shells
 if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
+  mkdir -p "/home/${USERNAME}/.cargo/bin"
+  chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.cargo"
+
   cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/ssh-agent.conf"
 SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR}/ssh-agent.socket}
 EOF
@@ -2784,6 +3053,27 @@ case ":$PATH:" in
 esac
 EOF
   chmod 644 /etc/profile.d/cargo.sh
+
+  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/nvm.conf"
+NVM_DIR=${HOME}/.nvm
+PATH=${HOME}/.nvm/current-bin:${HOME}/.npm-global/bin:${PATH}
+EOF
+  cat <<'EOF' > /etc/profile.d/nvm.sh
+export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+  . "$NVM_DIR/nvm.sh"
+fi
+if [ -n "${BASH_VERSION:-}" ] && [ -s "$NVM_DIR/bash_completion" ]; then
+  . "$NVM_DIR/bash_completion"
+fi
+if [ -d "$HOME/.npm-global/bin" ]; then
+  case ":$PATH:" in
+    *":$HOME/.npm-global/bin:"*) ;;
+    *) export PATH="$HOME/.npm-global/bin:$PATH" ;;
+  esac
+fi
+EOF
+  chmod 644 /etc/profile.d/nvm.sh
 fi
 
 # When only NVIDIA VA-API is present (no Intel/AMD VA-API encoder), point libva at nvidia_drv_video.so
@@ -2931,6 +3221,23 @@ polkit.addRule(function(action, subject) {
 EOF
 chmod 644 /etc/polkit-1/rules.d/50-container-power.rules
 
+# Allow the container desktop admin user (in wheel) to manage Flatpak and PackageKit
+# software from CLI and KDE Discover in the headless lingering session (where there is
+# no active local logind seat session for polkit's subject.active/subject.local checks
+# or polkit-kde-authentication-agent-1, which would otherwise reject Flatpak Deploy and
+# Discover installs with "Flatpak system operation Deploy not allowed for user").
+cat <<EOF > /etc/polkit-1/rules.d/50-container-software.rules
+polkit.addRule(function(action, subject) {
+    if (subject.user === "${USERNAME}" && subject.isInGroup("wheel") &&
+        ((action.id.indexOf("org.freedesktop.Flatpak.") === 0 &&
+          action.id !== "org.freedesktop.Flatpak.override-parental-controls") ||
+         action.id.indexOf("org.freedesktop.packagekit.") === 0)) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+chmod 644 /etc/polkit-1/rules.d/50-container-software.rules
+
 # Systemd user service that starts the KDE Plasma Wayland session on container boot.
 # Restart=always ensures logging out of Plasma cleanly restarts the headless session
 # and KRdp (like returning to a display manager) instead of leaving port 3389 dead.
@@ -3008,6 +3315,34 @@ systemctl --user -M "${USERNAME}@" daemon-reload
 if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
   systemctl --user -M "${USERNAME}@" enable --now ssh-agent.socket
 fi
+
+# Initialize KDE Wallet (kdewallet) with the user's account password before starting
+# Plasma so KWallet skips the first-use wizard and matches the user's Linux/RDP password.
+USER_UID="$(id -u "$USERNAME")"
+systemctl --user -M "${USERNAME}@" start dbus.socket 2>/dev/null || true
+for _ in $(seq 1 20); do
+  [[ -S "/run/user/${USER_UID}/bus" ]] && break
+  sleep 0.5
+done
+if [[ ! -S "/run/user/${USER_UID}/bus" ]]; then
+  unset USER_PASS
+  echo "ERROR: User D-Bus session socket /run/user/${USER_UID}/bus did not appear; cannot initialize KDE Wallet." >&2
+  exit 1
+fi
+KWALLET_INIT_PY="$(mktemp /tmp/init-kwallet.XXXXXX.py)"
+trap 'rm -f "$KWALLET_INIT_PY"; unset USER_PASS' EXIT
+printf '%s\n' "$KWALLET_INIT_SCRIPT" >"$KWALLET_INIT_PY"
+chmod 0644 "$KWALLET_INIT_PY"
+printf '%s' "$USER_PASS" | runuser -u "$USERNAME" -- env \
+  "HOME=/home/${USERNAME}" \
+  "USER=${USERNAME}" \
+  "XDG_RUNTIME_DIR=/run/user/${USER_UID}" \
+  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${USER_UID}/bus" \
+  python3 "$KWALLET_INIT_PY"
+rm -f "$KWALLET_INIT_PY"
+unset USER_PASS
+trap - EXIT
+
 systemctl --user -M "${USERNAME}@" enable plasma-headless-session.service
 systemctl --user -M "${USERNAME}@" enable app-org.kde.krdpserver.service
 systemctl --user -M "${USERNAME}@" start plasma-headless-session.service
@@ -3109,7 +3444,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
-  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, htop, Rust, uv, conda/mamba, C/C++ build tools)
+  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, htop, Rust, Node.js/npm/nvm, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
   Antigravity    : ${INSTALL_ANTIGRAVITY}
   Browsers       : ${INSTALL_BROWSERS} (Chromium, Firefox, Google Chrome on x86_64)

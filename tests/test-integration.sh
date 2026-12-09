@@ -282,6 +282,13 @@ else
 
   KWALLET_RC="$(ct_exec cat "/home/${TARGET_USER}/.config/kwalletrc" 2>/dev/null || true)"
   assert_not_contains "KWallet is not disabled in kwalletrc" "$KWALLET_RC" "Enabled=false"
+  assert_contains "kwalletrc sets First Use=false" "$KWALLET_RC" "First Use=false"
+  assert_contains "kwalletrc sets Enabled=true" "$KWALLET_RC" "Enabled=true"
+  assert_contains "kwalletrc sets Default Wallet=kdewallet" "$KWALLET_RC" "Default Wallet=kdewallet"
+  assert_eq "kdewallet.salt is 56 bytes" "56" \
+    "$(ct_exec stat -c %s "/home/${TARGET_USER}/.local/share/kwalletd/kdewallet.salt" 2>/dev/null || echo 0)"
+  assert_succeeds "kdewallet.kwl exists and is non-empty" \
+    ct_exec test -s "/home/${TARGET_USER}/.local/share/kwalletd/kdewallet.kwl"
 
   # shellcheck disable=SC2016
   KSCREEN_OUT="$(ct_user_exec '
@@ -375,8 +382,29 @@ CT_KWIN_EOF
   if ct_exec bash -c 'command -v flatpak >/dev/null 2>&1'; then
     FLATPAK_REMOTES="$(ct_exec flatpak remotes --columns=name 2>/dev/null || true)"
     assert_contains "Flathub Flatpak remote configured" "$FLATPAK_REMOTES" "flathub"
+    assert_succeeds "polkit software rule file exists for Flatpak/Discover" \
+      ct_exec test -f /etc/polkit-1/rules.d/50-container-software.rules
+    # shellcheck disable=SC2016
+    assert_succeeds "polkit authorizes Flatpak app-install for ${TARGET_USER}" \
+      ct_user_exec 'pkcheck --action-id org.freedesktop.Flatpak.app-install --process "$$"'
+    # shellcheck disable=SC2016
+    assert_succeeds "polkit authorizes Flatpak runtime-install for ${TARGET_USER}" \
+      ct_user_exec 'pkcheck --action-id org.freedesktop.Flatpak.runtime-install --process "$$"'
+    # shellcheck disable=SC2016
+    assert_succeeds "polkit authorizes PackageKit package-install for ${TARGET_USER}" \
+      ct_user_exec 'pkcheck --action-id org.freedesktop.packagekit.package-install --process "$$"'
   else
     skip "Flathub Flatpak remote check" "'flatpak' is not installed inside container"
+  fi
+
+  assert_fails "NetworkManager.service is not active (systemd-networkd manages eth0)" \
+    ct_exec systemctl is-active NetworkManager.service
+
+  PK_NET_STATE="$(ct_exec busctl get-property org.freedesktop.PackageKit /org/freedesktop/PackageKit org.freedesktop.PackageKit NetworkState 2>/dev/null | awk '{print $2}' || true)"
+  if [[ "$PK_NET_STATE" =~ ^[0-9]+$ && "$PK_NET_STATE" -ge 2 ]]; then
+    pass "PackageKit reports online NetworkState (${PK_NET_STATE}; not offline/cacheonly)"
+  else
+    fail "PackageKit reports online NetworkState" "observed NetworkState='${PK_NET_STATE:-empty}' (1=offline)"
   fi
 fi
 
@@ -609,8 +637,23 @@ section "Dev Tools, uv, conda/mamba, ssh-agent & VS Code"
 if [[ "$SKIP_DEV_TOOLS" == true ]]; then
   skip "dev tools & ssh-agent checks" "skipped by flag (--skip-dev-tools)"
 elif ct_exec rpm -q git fastfetch htop rust cargo uv conda mamba >/dev/null 2>&1; then
-  assert_succeeds "git, fastfetch, htop, uv, conda, mamba, rust, and C/C++ build tools installed" \
-    ct_user_exec 'command -v git fastfetch htop uv conda mamba micromamba rustc cargo clippy-driver rustfmt gcc g++ clang make cmake ninja meson >/dev/null'
+  assert_succeeds "git, fastfetch, htop, uv, conda, mamba, rust, node, npm, and C/C++ build tools installed" \
+    ct_user_exec 'command -v git fastfetch htop uv conda mamba micromamba rustc cargo clippy-driver rustfmt node npm npx gcc g++ clang make cmake ninja meson >/dev/null'
+  assert_succeeds "nodejs and nodejs-npm system packages are installed" \
+    ct_exec rpm -q nodejs nodejs-npm
+  assert_succeeds "nvm is loaded in user login shell" \
+    ct_user_exec 'type nvm >/dev/null 2>&1 && nvm --version >/dev/null'
+  # shellcheck disable=SC2016
+  assert_succeeds "default node and npm resolve from user-writable nvm installation" \
+    ct_user_exec '[[ "$(command -v node)" == "$HOME/.nvm/"* && "$(command -v npm)" == "$HOME/.nvm/"* ]]'
+  # shellcheck disable=SC2016
+  assert_succeeds "npm global bin directory is writable and on PATH" \
+    ct_user_exec 'npm_bin="$(npm prefix -g)/bin"; [[ -w "$npm_bin" && ":$PATH:" == *":$npm_bin:"* ]]'
+  # shellcheck disable=SC2016
+  assert_succeeds "cargo bin directory (~/.cargo/bin) is on PATH" \
+    ct_user_exec '[[ -d "$HOME/.cargo/bin" && ":$PATH:" == *":$HOME/.cargo/bin:"* ]]'
+  assert_succeeds "nvm and cargo environment.d configs exist for Plasma graphical sessions" \
+    ct_exec test -f "/home/${TARGET_USER}/.config/environment.d/cargo.conf" -a -f "/home/${TARGET_USER}/.config/environment.d/nvm.conf" -a -d "/home/${TARGET_USER}/.nvm/current-bin"
   assert_succeeds "ssh-agent.socket is active" \
     ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
   # shellcheck disable=SC2016

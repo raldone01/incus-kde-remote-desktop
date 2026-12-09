@@ -560,6 +560,14 @@ assert_contains "install_nonfree_ffmpeg function present" "$SCRIPT_TEXT" "instal
 assert_contains "install_nonfree_ffmpeg swaps ffmpeg-free for ffmpeg" "$SCRIPT_TEXT" "dnf swap -y ffmpeg-free ffmpeg --allowerasing"
 assert_contains "install_nonfree_ffmpeg installs x264, x265, fdk-aac" "$SCRIPT_TEXT" "fdk-aac"
 assert_contains "htop package included in dev tools" "$SCRIPT_TEXT" "    htop \\"
+assert_contains "nodejs package included in dev tools" "$SCRIPT_TEXT" "      nodejs \\"
+assert_contains "nodejs-npm package included in dev tools" "$SCRIPT_TEXT" "      nodejs-npm \\"
+assert_contains "install_nvm function present" "$SCRIPT_TEXT" "install_nvm()"
+assert_contains "install_nvm installs default Node.js LTS via nvm" "$SCRIPT_TEXT" "nvm install --lts && nvm alias default 'lts/*' && nvm use default"
+assert_contains "nvm profile.d hook installed for shells" "$SCRIPT_TEXT" "/etc/profile.d/nvm.sh"
+assert_contains "nvm environment.d config exposes current-bin for graphical sessions" "$SCRIPT_TEXT" 'PATH=${HOME}/.nvm/current-bin:${HOME}/.npm-global/bin:${PATH}'
+assert_contains "cargo profile.d hook installed for shells" "$SCRIPT_TEXT" "/etc/profile.d/cargo.sh"
+assert_contains "cargo environment.d config exposes ~/.cargo/bin for graphical sessions" "$SCRIPT_TEXT" 'PATH=${HOME}/.cargo/bin:${PATH}'
 assert_contains "uv package included in dev tools" "$SCRIPT_TEXT" "    uv \\"
 assert_contains "conda package included in dev tools" "$SCRIPT_TEXT" "    conda \\"
 assert_contains "mamba package included in dev tools" "$SCRIPT_TEXT" "    mamba \\"
@@ -589,6 +597,10 @@ assert_not_contains "kpipewire-vulkan does not use dummy pwplay_PATH=/bin/true" 
 assert_not_contains "kpipewire-vulkan does not install dummy noopenh264" "$SCRIPT_TEXT" "noopenh264"
 assert_not_contains "core KDE Plasma install does not suppress weak dependencies" "$SCRIPT_TEXT" "install_weak_deps=False"
 assert_not_contains "KWallet is not disabled via kwalletrc" "$SCRIPT_TEXT" "Enabled=false"
+assert_contains "render_kwallet_init_script function present" "$SCRIPT_TEXT" "render_kwallet_init_script()"
+assert_contains "KWallet init sets First Use=false in kwalletrc" "$SCRIPT_TEXT" "First Use=false"
+assert_contains "KWallet init uses PBKDF2-HMAC-SHA512 with 50000 iterations" "$SCRIPT_TEXT" 'hashlib.pbkdf2_hmac("sha512", password, salt, PBKDF2_ITERATIONS, dklen=PBKDF2_KEYSIZE)'
+assert_contains "KWallet init passes password via stdin to runuser (not argv)" "$SCRIPT_TEXT" 'printf '\''%s'\'' "$USER_PASS" | runuser -u "$USERNAME"'
 assert_contains "kf6-kwallet installed in core Plasma packages" "$SCRIPT_TEXT" "    kf6-kwallet \\"
 assert_contains "kwalletmanager5 installed in core Plasma packages" "$SCRIPT_TEXT" "    kwalletmanager5 \\"
 assert_contains "pam-kwallet installed in core Plasma packages" "$SCRIPT_TEXT" "    pam-kwallet \\"
@@ -620,6 +632,10 @@ assert_not_contains "kwin_wayland_wrapper --virtual does not pass --scale" "$SCR
 assert_contains "polkit power rule installed for headless container reboot/poweroff" "$SCRIPT_TEXT" "/etc/polkit-1/rules.d/50-container-power.rules"
 assert_contains "polkit power rule grants org.freedesktop.login1.reboot" "$SCRIPT_TEXT" 'action.id === "org.freedesktop.login1.reboot"'
 assert_contains "polkit power rule grants org.freedesktop.login1.power-off" "$SCRIPT_TEXT" 'action.id === "org.freedesktop.login1.power-off"'
+assert_contains "polkit software rule installed for headless Flatpak and Discover" "$SCRIPT_TEXT" "/etc/polkit-1/rules.d/50-container-software.rules"
+assert_contains "polkit software rule grants org.freedesktop.Flatpak.* for container wheel user" "$SCRIPT_TEXT" 'action.id.indexOf("org.freedesktop.Flatpak.") === 0'
+assert_contains "polkit software rule grants org.freedesktop.packagekit.* for Discover" "$SCRIPT_TEXT" 'action.id.indexOf("org.freedesktop.packagekit.") === 0'
+assert_contains "NetworkManager disabled and masked to prevent Discover/PackageKit offline state" "$SCRIPT_TEXT" 'for nm_unit in NetworkManager.service NetworkManager-wait-online.service NetworkManager-dispatcher.service; do'
 assert_contains "plasma-headless-session.service uses Restart=always for logout recovery" "$SCRIPT_TEXT" "Restart=always"
 assert_contains "systemd user session/KRdp units disable start burst limits" "$SCRIPT_TEXT" "StartLimitIntervalSec=0"
 assert_contains "KRdp drop-in pulls in portal services before starting" "$SCRIPT_TEXT" "Wants=xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service"
@@ -745,6 +761,73 @@ PYEOF
       cleanup_kwin_test_dir "${KWIN_TEST_DIR}"
     done
   fi
+fi
+
+section "KDE Wallet Initialization (KWallet / ksecretd)"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  skip "KWallet initialization tests" "'python3' is not installed on host"
+elif ! command -v busctl >/dev/null 2>&1; then
+  skip "KWallet initialization tests" "'busctl' is not installed on host"
+elif ! command -v systemd-socket-activate >/dev/null 2>&1 || ! command -v dbus-broker-launch >/dev/null 2>&1; then
+  skip "KWallet initialization tests" "'systemd-socket-activate' or 'dbus-broker-launch' not installed on host"
+elif [[ ! -x /usr/bin/ksecretd && ! -x /usr/bin/kwalletd6 ]]; then
+  skip "KWallet initialization tests" "neither /usr/bin/ksecretd nor /usr/bin/kwalletd6 is installed on host"
+elif [[ -z "${XDG_RUNTIME_DIR:-}" || ! -d "${XDG_RUNTIME_DIR:-}" ]]; then
+  skip "KWallet initialization tests" "XDG_RUNTIME_DIR unavailable for isolated dbus-broker-launch"
+else
+  KWALLET_TEST_DIR="$(mktemp -d)"
+  KWALLET_INIT_SCRIPT_FILE="${KWALLET_TEST_DIR}/init_kwallet.py"
+  run_sourced 'render_kwallet_init_script' >"${KWALLET_INIT_SCRIPT_FILE}"
+
+  KWALLET_BUS_SOCK="${KWALLET_TEST_DIR}/bus"
+  systemd-socket-activate \
+    -E "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}" \
+    -E "PATH" \
+    -l "${KWALLET_BUS_SOCK}" \
+    -- dbus-broker-launch --scope user >/dev/null 2>&1 &
+  KWALLET_BUS_PID=$!
+
+  KWALLET_BUS_READY=false
+  for _ in $(seq 1 20); do
+    if [[ -S "${KWALLET_BUS_SOCK}" ]]; then
+      KWALLET_BUS_READY=true
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [[ "$KWALLET_BUS_READY" != true ]]; then
+    skip "KWallet initialization tests" "isolated user D-Bus socket did not start on host"
+  else
+    KWALLET_HOME="${KWALLET_TEST_DIR}/home"
+    mkdir -p "${KWALLET_HOME}"
+    KWALLET_PW="TestWalletPass!987"
+
+    assert_succeeds "render_kwallet_init_script creates kdewallet encrypted with user password" \
+      bash -c "printf '%s' '${KWALLET_PW}' | env -i HOME='${KWALLET_HOME}' USER='${USER:-testuser}' PATH='${PATH}' LANG=C.UTF-8 XDG_RUNTIME_DIR='${KWALLET_TEST_DIR}' DBUS_SESSION_BUS_ADDRESS='unix:path=${KWALLET_BUS_SOCK}' python3 '${KWALLET_INIT_SCRIPT_FILE}'"
+
+    assert_succeeds "kdewallet.salt exists and is 56 bytes" \
+      test "$(stat -c %s "${KWALLET_HOME}/.local/share/kwalletd/kdewallet.salt" 2>/dev/null || echo 0)" -eq 56
+    assert_succeeds "kdewallet.kwl exists and is non-empty" \
+      test -s "${KWALLET_HOME}/.local/share/kwalletd/kdewallet.kwl"
+    assert_contains "kwalletrc sets First Use=false" \
+      "$(cat "${KWALLET_HOME}/.config/kwalletrc" 2>/dev/null || true)" "First Use=false"
+    assert_contains "kwalletrc sets Enabled=true" \
+      "$(cat "${KWALLET_HOME}/.config/kwalletrc" 2>/dev/null || true)" "Enabled=true"
+    assert_contains "kwalletrc sets Default Wallet=kdewallet" \
+      "$(cat "${KWALLET_HOME}/.config/kwalletrc" 2>/dev/null || true)" "Default Wallet=kdewallet"
+
+    assert_succeeds "existing kdewallet unlocks with matching user password" \
+      bash -c "printf '%s' '${KWALLET_PW}' | env -i HOME='${KWALLET_HOME}' USER='${USER:-testuser}' PATH='${PATH}' LANG=C.UTF-8 XDG_RUNTIME_DIR='${KWALLET_TEST_DIR}' DBUS_SESSION_BUS_ADDRESS='unix:path=${KWALLET_BUS_SOCK}' python3 '${KWALLET_INIT_SCRIPT_FILE}'"
+
+    assert_fails "existing kdewallet rejects wrong password" \
+      bash -c "printf '%s' 'WrongPassword!000' | env -i HOME='${KWALLET_HOME}' USER='${USER:-testuser}' PATH='${PATH}' LANG=C.UTF-8 XDG_RUNTIME_DIR='${KWALLET_TEST_DIR}' DBUS_SESSION_BUS_ADDRESS='unix:path=${KWALLET_BUS_SOCK}' python3 '${KWALLET_INIT_SCRIPT_FILE}'"
+  fi
+
+  kill "${KWALLET_BUS_PID}" 2>/dev/null || true
+  wait "${KWALLET_BUS_PID}" 2>/dev/null || true
+  rm -rf "${KWALLET_TEST_DIR}"
 fi
 
 section "Test Helpers"
