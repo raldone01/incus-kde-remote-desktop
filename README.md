@@ -107,6 +107,27 @@ incus delete -f fedora-kde-rdp
 - **Non-free FFmpeg & codecs** (`--nonfree-ffmpeg` opt-in): enables RPM Fusion Free & Nonfree, swaps `ffmpeg-free` for full `ffmpeg`, and installs `x264`, `x265`, `fdk-aac`, `lame`, `opus-tools`, `svt-av1`, and GStreamer codec plugins (`bad-freeworld`, `ugly`, `libav`, `openh264`)
 - **Automatic `lxc/incus#4543` workaround** (`--no-workaround-incus-4543` to opt out): automatically applied on NVIDIA containers when host Incus version is `>= 7.7.0` and `< 7.8`, surviving container restarts and host reboots
 
+## Updating Antigravity and VS Code
+
+Close Antigravity and run this on the Incus host with the container running.
+Replace `fedora-kde-rdp` with its name. For a custom desktop user, append the
+username after the container name (default `kdeuser`).
+
+```bash
+./setup-fedora-kde-rdp.sh --update-antigravity fedora-kde-rdp
+```
+
+This downloads the latest desktop app again, refreshes the launcher and
+reruns Google's CLI installer for that user. It works on existing containers
+with Antigravity installed and skips the rest of provisioning.
+
+VS Code uses Microsoft's enabled RPM repository, so a normal DNF upgrade
+includes it. To update just VS Code and its required dependencies from the host, run
+
+```bash
+incus exec fedora-kde-rdp -- dnf upgrade --refresh -y code
+```
+
 ## Prerequisites
 
 - Incus installed and initialized on the host (`incus` CLI accessible by your user, e.g., member of `incus-admin`)

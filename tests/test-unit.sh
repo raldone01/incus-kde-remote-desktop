@@ -16,6 +16,21 @@ run_sourced() {
   bash -c "set -euo pipefail; source '${SETUP_SCRIPT}'; ${code}"
 }
 
+section "Antigravity maintenance"
+
+assert_succeeds "update targets only the requested app and user CLI" run_sourced '
+  incus() { [[ "$*" == "exec desk -- test -x /opt/antigravity/antigravity" || "$*" == "exec desk -- id -u alice" ]]; }
+  install_antigravity_app() { [[ "$INSTALL_ANTIGRAVITY" == true && "$*" == desk ]]; updated=true; }
+  install_antigravity_cli() { [[ "$updated" == true && "$*" == "desk alice" ]]; }
+  parse_args() { exit 1; }
+  main --update-antigravity desk alice
+'
+assert_fails "update stops if Antigravity is absent" run_sourced '
+  incus() { return 1; }
+  install_antigravity_app() { exit 0; }
+  main --update-antigravity desk
+'
+
 section "Syntax & Sourceability"
 
 assert_succeeds "setup-fedora-kde-rdp.sh has valid bash syntax" bash -n "$SETUP_SCRIPT"

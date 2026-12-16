@@ -81,6 +81,9 @@ desktop over RDP (KRdp on container port 3389) and key-only SSH (sshd on
 container port 22), with optional host port proxies, dynamic window resizing,
 isolated Docker, Vulkan/EGL/VA-API GPU passthrough, and NVIDIA GPU + CUDA support.
 
+Maintenance (run separately):
+  $0 --update-antigravity CONTAINER [USERNAME]   Refresh the app and CLI in a running container
+
 Options:
   -n, --name <name>               Incus container name (default: ${CONTAINER_NAME})
   -u, --user <username>           Linux & RDP username inside container (default: ${USERNAME})
@@ -1444,20 +1447,33 @@ if [[ -z "$tarball_url" ]]; then
   exit 1
 fi
 
-tmp_tar="$(mktemp /tmp/antigravity-XXXXXX.tar.gz)"
-trap 'rm -f "$tmp_tar"' EXIT
-curl -fsSL "$tarball_url" -o "$tmp_tar"
-
-rm -rf /opt/antigravity
-mkdir -p /opt/antigravity
-tar -xzf "$tmp_tar" --strip-components=1 -C /opt/antigravity
-
-chmod +x /opt/antigravity/antigravity
-if [[ -f /opt/antigravity/chrome-sandbox ]]; then
-  chown root:root /opt/antigravity/chrome-sandbox
-  chmod 4755 /opt/antigravity/chrome-sandbox
+mkdir -p /opt
+work="$(mktemp -d /opt/.antigravity.XXXXXX)"
+app=/opt/antigravity
+cleanup() {
+  if [[ -d "$work/previous" && ! -e "$app" ]]; then
+    mv -T "$work/previous" "$app" || return 1
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+curl -fsSL "$tarball_url" -o "$work/app.tar.gz"
+mkdir "$work/new"
+tar -xzf "$work/app.tar.gz" --strip-components=1 -C "$work/new"
+[[ -s "$work/new/antigravity" && -s "$work/new/resources/app.asar" ]] || {
+  echo "Incomplete Antigravity archive" >&2
+  exit 1
+}
+chmod 755 "$work/new" "$work/new/antigravity"
+if [[ -f "$work/new/chrome-sandbox" ]]; then
+  chown root:root "$work/new/chrome-sandbox"
+  chmod 4755 "$work/new/chrome-sandbox"
 fi
 
+if [[ -d "$app" ]]; then
+  mv -T "$app" "$work/previous"
+fi
+mv -T "$work/new" "$app"
 ln -sf /opt/antigravity/antigravity /usr/local/bin/antigravity
 
 icon_name=""
@@ -1831,6 +1847,8 @@ normalize_memlock_part() {
 
   if [[ "$raw" =~ ^(0|[1-9][0-9]*)$ ]]; then
     local max_u64="18446744073709551615"
+    # Compare equal-length decimal strings to avoid signed integer overflow.
+    # shellcheck disable=SC2071
     if ((${#raw} > ${#max_u64})) || { ((${#raw} == ${#max_u64})) && [[ "$raw" > "$max_u64" ]]; }; then
       return 1
     fi
@@ -1860,6 +1878,8 @@ normalize_memlock_part() {
     esac
     local max_i64=9223372036854775807
     local max_num=$((max_i64 / mult))
+    # Compare equal-length decimal strings to avoid signed integer overflow.
+    # shellcheck disable=SC2071
     if ((${#num} > ${#max_num})) || { ((${#num} == ${#max_num})) && [[ "$num" > "$max_num" ]]; }; then
       return 1
     fi
@@ -2439,6 +2459,21 @@ print_resolved_command() {
 }
 
 main() {
+  if [[ "${1:-}" == --update-antigravity ]]; then
+    [[ $# -ge 2 && $# -le 3 && -n "$2" && "$2" != -* ]] ||
+      err "Usage: $0 --update-antigravity CONTAINER [USERNAME]"
+    local target_user="${3-$USERNAME}"
+    [[ "$target_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || err "Invalid username"
+    incus exec "$2" -- test -x /opt/antigravity/antigravity ||
+      err "Check that '$2' is running and has Antigravity installed."
+    incus exec "$2" -- id -u "$target_user" >/dev/null ||
+      err "Cannot find user '$target_user' in '$2'."
+    INSTALL_ANTIGRAVITY=true
+    install_antigravity_app "$2"
+    install_antigravity_cli "$2" "$target_user"
+    return 0
+  fi
+
   parse_args "$@"
   validate_inputs
 
