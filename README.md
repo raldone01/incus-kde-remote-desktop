@@ -9,7 +9,7 @@ Provision a Fedora Incus container running a headless KDE Plasma 6 Wayland deskt
 On a Fedora host:
 
 ```bash
-sudo dnf install -y incus incus-client
+sudo dnf install -y incus incus-client ansible
 grep -q '^root:' /etc/subuid || echo 'root:1000000:1000000000' | sudo tee -a /etc/subuid
 grep -q '^root:' /etc/subgid || echo 'root:1000000:1000000000' | sudo tee -a /etc/subgid
 sudo systemctl enable --now incus.socket incus.service
@@ -24,7 +24,22 @@ sudo firewall-cmd --reload
 newgrp incus-admin
 ```
 
-### 2. Create a container
+### 2. Check the controller
+
+Run from a full checkout. Keep the script and the adjacent `ansible/` directory
+together. The host needs Python 3, Ansible and the `community.general.incus`
+connection plugin. The guest needs Python 3 and the Fedora DNF5 bindings.
+No SSH keys or Ansible installation in the guest are needed for maintenance.
+
+```bash
+ansible-doc -t connection community.general.incus
+# If using ansible-core without the collection
+ansible-galaxy collection install 'community.general:>=8.2.0'
+```
+
+See [Maintaining desktops](#maintaining-desktops) for existing containers.
+
+### 3. Create a container
 
 ```bash
 # Default: container 'fedora-kde-rdp', user 'kdeuser', HD (1920x1080),
@@ -47,7 +62,7 @@ newgrp incus-admin
 
 The script will prompt you for the container user's password (used for both Linux login/`sudo` and RDP via KRdp PAM authentication — no plaintext password file is stored on disk). SSH requires public key authentication (`PermitRootLogin no`, password auth disabled).
 
-### 3. Connect from another machine via SSH tunnel
+### 4. Connect from another machine via SSH tunnel
 
 Forward a local port on your client machine to the container's RDP port (either via `--proxy-rdp-host-port 3389` on the host, or directly to `<container-ip>:3389` over SSH):
 
@@ -63,7 +78,7 @@ ssh -N -L 13389:<container-ip>:3389 <host-user>@<incus-host>
 
 Keep that terminal open while your RDP session is active.
 
-### 4. Open your RDP client
+### 5. Open your RDP client
 
 Connect to **`localhost:13389`** using the container `<username>` and password you set during setup:
 
@@ -78,7 +93,7 @@ Connect to **`localhost:13389`** using the container `<username>` and password y
   ```
 - **Windows Remote Desktop (`mstsc`) / Windows App (macOS):** Connect to `localhost:13389` and accept the self-signed certificate on first login. Because KRdp PAM authentication uses TLS without NLA, Windows `mstsc` requires credentials to be entered/saved ahead of time before connecting.
 
-### 5. Delete the container
+### 6. Delete the container
 
 When you no longer need the container, stop and remove it with:
 
@@ -178,3 +193,56 @@ incus exec fedora-kde-rdp -- dnf upgrade --refresh -y code
 ## More Documentation
 
 See [docs/developer-notes.md](docs/developer-notes.md) for internal architecture details, in-container verification commands (`vulkaninfo`, `docker`, `nvcc`), password/service management, and instructions for removing the `lxc/incus#4543` workaround once patched upstream.
+
+## Maintaining desktops
+
+New desktops automatically store their effective settings in
+`/etc/incus-kde.json` (root, mode 0600). The file travels with the guest.
+Incus remains the source of truth for devices, limits and proxies. There is
+no inventory file to maintain on the host.
+
+### Adopt a running desktop created by an earlier script
+
+```bash
+./setup-fedora-kde-rdp.sh --inspect work-4k
+# Example correction. Use the same overrides when adopting.
+./setup-fedora-kde-rdp.sh --inspect work-4k --set scale=1.5 --set dev_tools=false
+./setup-fedora-kde-rdp.sh --adopt work-4k --set scale=1.5 --set dev_tools=false
+incus exec work-4k -- cat /etc/incus-kde.json
+```
+
+Inspection reads live settings without writing. Adoption repeats detection
+and creates only the manifest. It refuses to overwrite an existing one.
+To change settings later, edit that file as root inside the container.
+Use JSON booleans. Review package guesses, especially if you added or removed
+software manually. Scale records the initial or observed setting. Updates
+leave the user's live scale and KWin output preferences alone.
+
+### Preview and apply
+
+```bash
+./setup-fedora-kde-rdp.sh --update work-4k --check --diff
+incus snapshot create work-4k before-ansible
+./setup-fedora-kde-rdp.sh --update work-4k
+./setup-fedora-kde-rdp.sh --update work-4k --tags krdp,policy
+./setup-fedora-kde-rdp.sh --update-all --check --diff
+./setup-fedora-kde-rdp.sh --update-all
+# Separately upgrade all installed RPMs from configured repositories
+./setup-fedora-kde-rdp.sh --update work-4k --tags upgrade
+```
+
+The default run installs missing RPMs and maintains SSH, Docker when selected,
+Plasma and KRdp units, KRdp PAM settings, polkit rules and development
+environment files. Review the diff for edits to those files, including
+`krdpserverrc`. Log out of Plasma or restart the guest to activate session
+changes. Check mode may refresh package metadata. It cannot predict every
+dependency or service side effect.
+
+Fleet runs use the current Incus remote and project. They skip stopped guests,
+VMs and containers without a manifest, continue after individual errors and
+return failure if any target failed. Review snapshot retention yourself.
+To roll back, stop the guest and use `incus snapshot restore work-4k before-ansible`
+then start it again. Restoring discards later changes on the guest root disk.
+
+See the [migration plan and ownership table](docs/ansible-migration.md) for
+inference rules, remaining bootstrap-only features and verification steps.

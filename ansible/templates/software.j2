@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user === "{{ desktop.user }}" && subject.isInGroup("wheel") &&
+        ((action.id.indexOf("org.freedesktop.Flatpak.") === 0 &&
+          action.id !== "org.freedesktop.Flatpak.override-parental-controls") ||
+         action.id.indexOf("org.freedesktop.packagekit.") === 0)) {
+        return polkit.Result.YES;
+    }
+});

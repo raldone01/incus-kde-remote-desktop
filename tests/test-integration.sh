@@ -193,6 +193,13 @@ if [[ -z "$TARGET_CONTAINER" ]]; then
   section "Provisioning Ephemeral Container (${TARGET_CONTAINER})"
   if USER_PASSWORD="$TEST_PASSWORD" "${PROVISION_CMD[@]}"; then
     pass "provision container '${TARGET_CONTAINER}'"
+    assert_eq "manifest is private and owned by root" "0:600" \
+      "$(incus exec "$TARGET_CONTAINER" -- stat -c %u:%a /etc/incus-kde.json)"
+    if preview="$("$SETUP_SCRIPT" --update "$TARGET_CONTAINER" --check --tags krdp,ssh,policy 2>&1)"; then
+      assert_contains "fresh managed files match Ansible" "$preview" "changed=0"
+    else
+      fail "preview Ansible update" "$preview"
+    fi
     if [[ "$RPM_CACHE_USED" == true ]]; then
       assert_not_contains "rpm-cache device detached after provisioning" \
         "$(incus config device list "$TARGET_CONTAINER" 2>/dev/null || true)" "rpm-cache"

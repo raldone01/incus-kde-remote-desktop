@@ -1,0 +1,18 @@
+[Unit]
+Description=Headless KDE Plasma Wayland Session
+After=dbus.service pipewire.service wireplumber.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=KDE
+Environment=KDE_SESSION_VERSION=6
+Environment=DESKTOP_SESSION=plasma
+Environment=QT_QPA_PLATFORM=wayland
+ExecStart=/usr/bin/startplasma-wayland
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

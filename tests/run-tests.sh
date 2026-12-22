@@ -83,6 +83,7 @@ done
 RC=0
 if [[ "$RUN_UNIT" == true ]]; then
   "${SCRIPT_DIR}/test-unit.sh" || RC=1
+  python3 -B "${SCRIPT_DIR}/test_manage.py" || RC=1
 fi
 
 if [[ "$RUN_INTEGRATION" == true ]]; then

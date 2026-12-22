@@ -82,6 +82,9 @@ container port 22), with optional host port proxies, dynamic window resizing,
 isolated Docker, Vulkan/EGL/VA-API GPU passthrough, and NVIDIA GPU + CUDA support.
 
 Maintenance (run separately):
+  $0 --inspect NAME [--set KEY=VALUE]   Preview legacy guest settings
+  $0 --adopt NAME [--set KEY=VALUE]     Record settings without applying changes
+  $0 --update NAME | --update-all       Apply Ansible [--check] [--diff] [--tags TAGS]
   $0 --update-antigravity CONTAINER [USERNAME]   Refresh the app and CLI in a running container
 
 Options:
@@ -2474,6 +2477,12 @@ main() {
     return 0
   fi
 
+  case "${1:-}" in
+    --inspect | --adopt | --update | --update-all)
+      python3 "$SETUP_SCRIPT_DIR/ansible/manage.py" "$@"
+      return
+      ;;
+  esac
   parse_args "$@"
   validate_inputs
 
@@ -2485,6 +2494,11 @@ main() {
     return 0
   fi
 
+  command -v ansible-playbook >/dev/null || err "Install Ansible with community.general first"
+  [[ -s "$SETUP_SCRIPT_DIR/ansible/site.yml" && -s "$SETUP_SCRIPT_DIR/ansible/manage.py" ]] ||
+    err "Run from a full checkout with the adjacent ansible/ directory"
+  [[ -n "$(ansible-doc -t connection community.general.incus 2>/dev/null)" ]] || err "Missing community.general.incus"
+  [[ "$CONTAINER_NAME" != all && "$CONTAINER_NAME" != ungrouped ]] || err "Reserved Ansible group name"
   # Check Incus availability
   command -v incus >/dev/null 2>&1 || err "'incus' CLI not found. Install Incus first."
 
@@ -2650,131 +2664,10 @@ main() {
   if [[ "$FEDORA_VERSION" == "rawhide" ]] || { [[ "$FEDORA_VERSION" =~ ^[0-9]+$ ]] && ((FEDORA_VERSION >= 45)); }; then
     CORE_EXTRA_PKGS+=(openssl3-libs)
   fi
+  mapfile -t CORE_PACKAGES <"$SETUP_SCRIPT_DIR/ansible/packages/core"
   retry_cmd "Install KDE Plasma, KRdp, and desktop essentials" \
     incus exec "$CONTAINER_NAME" -- dnf install -y \
-    plasma-desktop \
-    plasma-workspace \
-    plasma-workspace-wallpapers \
-    kwin \
-    krdp \
-    kscreen \
-    kscreenlocker \
-    powerdevil \
-    plasma-systemsettings \
-    plasma-milou \
-    kdeplasma-addons \
-    plasma-systemmonitor \
-    kinfocenter \
-    kmenuedit \
-    plasma-integration \
-    plasma-browser-integration \
-    plasma-disks \
-    plasma-vault \
-    plasma-drkonqi \
-    plasma-print-manager \
-    aurorae \
-    colord-kde \
-    kde-cli-tools \
-    kdesu \
-    kdialog \
-    khelpcenter \
-    kdebugsettings \
-    kde-settings-plasma \
-    kde-settings-pulseaudio \
-    kde-inotify-survey \
-    xwaylandvideobridge \
-    kf6-kwallet \
-    kwalletmanager5 \
-    pam-kwallet \
-    polkit-kde \
-    ksshaskpass \
-    pinentry-qt \
-    kaccounts-integration-qt6 \
-    kaccounts-providers \
-    signon-kwallet-extension \
-    xdg-desktop-portal \
-    xdg-desktop-portal-kde \
-    xdg-desktop-portal-gtk \
-    xdg-utils \
-    xdg-user-dirs \
-    pipewire \
-    wireplumber \
-    pipewire-pulseaudio \
-    pipewire-utils \
-    plasma-pa \
-    phonon-qt6-backend-vlc \
-    xorg-x11-server-Xwayland \
-    qt6-qtwayland \
-    qt5-qtwayland \
-    libappindicator-gtk3 \
-    wl-clipboard \
-    xclip \
-    mesa-dri-drivers \
-    mesa-vulkan-drivers \
-    mesa-libgbm \
-    libglvnd-gles \
-    libglvnd-egl \
-    libglvnd-glx \
-    vulkan-loader \
-    vulkan-tools \
-    glx-utils \
-    ffmpeg-free \
-    plasma-discover \
-    plasma-discover-packagekit \
-    plasma-discover-flatpak \
-    plasma-discover-kns \
-    plasma-discover-notifier \
-    flatpak \
-    flatpak-kcm \
-    fedora-flathub-remote \
-    fedora-appstream-metadata \
-    dolphin \
-    dolphin-plugins \
-    kio-extras \
-    kio-fuse \
-    kio-admin \
-    kdegraphics-thumbnailers \
-    ffmpegthumbs \
-    kf6-kimageformats \
-    qt6-qtimageformats \
-    kf6-baloo-file \
-    kfind \
-    keditbookmarks \
-    filelight \
-    kdnssd \
-    udisks2 \
-    konsole \
-    konsole-part \
-    kate \
-    kate-plugins \
-    kwrite \
-    ark \
-    spectacle \
-    gwenview \
-    okular \
-    kcalc \
-    kcharselect \
-    plasma-breeze \
-    breeze-icon-theme \
-    breeze-cursor-theme \
-    kde-gtk-config \
-    plasma-lookandfeel-fedora \
-    default-fonts-core \
-    default-fonts-core-sans \
-    default-fonts-core-mono \
-    google-noto-sans-fonts \
-    google-noto-color-emoji-fonts \
-    dbus-broker \
-    openssh-server \
-    sudo \
-    openssl \
-    passwd \
-    procps-ng \
-    which \
-    curl \
-    ca-certificates \
-    tzdata \
-    python3 \
+    "${CORE_PACKAGES[@]}" \
     "${CORE_EXTRA_PKGS[@]}"
 
   if incus exec "$CONTAINER_NAME" -- bash -c 'command -v flatpak >/dev/null 2>&1'; then
@@ -2818,60 +2711,18 @@ REMOTE_EOF
 
   if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
     log "Installing dev & build tools (openssh-clients/ssh-agent, git, fastfetch, htop, Rust, Node.js/npm, uv, conda/mamba, and standard build tools)..."
+    mapfile -t DEV_PACKAGES <"$SETUP_SCRIPT_DIR/ansible/packages/dev"
     retry_cmd "Install dev and build tools" \
       incus exec "$CONTAINER_NAME" -- dnf install -y \
-      openssh-clients \
-      git \
-      fastfetch \
-      htop \
-      netstat \
-      nodejs \
-      nodejs-npm \
-      uv \
-      conda \
-      mamba \
-      rust \
-      cargo \
-      clippy \
-      rustfmt \
-      rust-analyzer \
-      rust-src \
-      gcc \
-      gcc-c++ \
-      clang \
-      lld \
-      make \
-      cmake \
-      ninja-build \
-      meson \
-      autoconf \
-      automake \
-      libtool \
-      pkgconf-pkg-config \
-      binutils \
-      glibc-devel \
-      bison \
-      flex \
-      gdb \
-      strace \
-      patch \
-      diffutils \
-      file \
-      gettext \
-      openssl-devel
+      "${DEV_PACKAGES[@]}"
   fi
 
   if [[ "$INSTALL_DOCKER" == true ]]; then
     log "Installing isolated Docker engine (moby-engine, docker-cli, compose, buildx) inside container..."
+    mapfile -t DOCKER_PACKAGES <"$SETUP_SCRIPT_DIR/ansible/packages/docker"
     retry_cmd "Install isolated Docker engine" \
       incus exec "$CONTAINER_NAME" -- dnf install -y \
-      moby-engine \
-      docker-cli \
-      docker-compose \
-      docker-buildx \
-      containerd \
-      fuse-overlayfs \
-      iptables-nft
+      "${DOCKER_PACKAGES[@]}"
   fi
 
   if [[ "$INSTALL_CUDA" == true ]]; then
@@ -2987,6 +2838,15 @@ REMOTE_EOF
   install_antigravity_cli "$CONTAINER_NAME" "$USERNAME"
   install_nvm "$CONTAINER_NAME" "$USERNAME"
 
+  local -a desktop_settings=(
+    --set "user=$USERNAME" --set "width=$WIDTH" --set "height=$HEIGHT" --set "scale=$SCALE"
+    --set "docker=$INSTALL_DOCKER" --set "dev_tools=$INSTALL_DEV_TOOLS" --set "cuda=$INSTALL_CUDA"
+    --set "vscode=$INSTALL_VSCODE" --set "antigravity=$INSTALL_ANTIGRAVITY"
+    --set "browsers=$INSTALL_BROWSERS" --set "nonfree_ffmpeg=$INSTALL_NONFREE_FFMPEG"
+    --set "nvidia=$NVIDIA_ENABLED" --set "kpipewire_vulkan=$WORKAROUND_KPIPEWIRE_VULKAN"
+  )
+  python3 "$SETUP_SCRIPT_DIR/ansible/manage.py" --initialize "$CONTAINER_NAME" "${desktop_settings[@]}"
+
   log "Setting password and SSH authorized_keys (${#RESOLVED_AUTHORIZED_KEYS[@]} key(s)) for '${USERNAME}'..."
   incus file push "$TMP_USER_PASS_FILE" "${CONTAINER_NAME}/tmp/.setup-user-pass" --mode=0600
   incus file push "$TMP_AUTH_KEYS_FILE" "${CONTAINER_NAME}/home/${USERNAME}/.ssh/authorized_keys" --mode=0600
@@ -2999,13 +2859,8 @@ REMOTE_EOF
   incus exec "$CONTAINER_NAME" -- env \
     CONTAINER_NAME="$CONTAINER_NAME" \
     USERNAME="$USERNAME" \
-    WIDTH="$WIDTH" \
-    HEIGHT="$HEIGHT" \
-    SCALE="$SCALE" \
     KWIN_OUTPUT_CONFIG_JSON="$KWIN_OUTPUT_CONFIG_JSON" \
     KWALLET_INIT_SCRIPT="$KWALLET_INIT_SCRIPT" \
-    INSTALL_DOCKER="$INSTALL_DOCKER" \
-    INSTALL_CUDA="$INSTALL_CUDA" \
     INSTALL_DEV_TOOLS="$INSTALL_DEV_TOOLS" \
     VAAPI_AMD="$VAAPI_AMD" \
     VAAPI_INTEL="$VAAPI_INTEL" \
@@ -3019,28 +2874,10 @@ USER_PASS="$(tr -d '\r\n' < /tmp/.setup-user-pass)"
 rm -f /tmp/.setup-user-pass
 printf '%s:%s\n' "$USERNAME" "$USER_PASS" | chpasswd
 
-# Ensure SSH authorized_keys ownership/permissions and configure hardened key-only sshd on port 22
+# Ensure SSH authorized_keys ownership/permissions after transferring keys
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.ssh"
 chmod 700 "/home/${USERNAME}/.ssh"
 chmod 600 "/home/${USERNAME}/.ssh/authorized_keys"
-
-mkdir -p /etc/ssh/sshd_config.d
-cat <<'EOF' > /etc/ssh/sshd_config.d/10-hardened.conf
-Port 22
-PermitRootLogin no
-PubkeyAuthentication yes
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-AuthenticationMethods publickey
-EOF
-chmod 600 /etc/ssh/sshd_config.d/10-hardened.conf
-systemctl enable --now sshd.service
-sshd -t
-
-# Enable isolated Docker daemon inside the container
-if [[ "$INSTALL_DOCKER" == true ]]; then
-  systemctl enable --now docker.service
-fi
 
 # Incus Fedora containers manage eth0 via systemd-networkd. KDE Plasma pulls in
 # NetworkManager as a dependency and enables it, causing NetworkManager to mark
@@ -3055,60 +2892,9 @@ for nm_unit in NetworkManager.service NetworkManager-wait-online.service Network
   fi
 done
 
-# Expose CUDA PATH/CUDA_HOME inside the Plasma graphical user session
-if [[ "$INSTALL_CUDA" == true ]]; then
-  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/cuda.conf"
-CUDA_HOME=/usr/local/cuda
-PATH=/usr/local/cuda/bin:${PATH}
-EOF
-fi
-
-# Wire up systemd user ssh-agent, ~/.cargo/bin, and nvm/npm global binaries for graphical and login shells
 if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
   mkdir -p "/home/${USERNAME}/.cargo/bin"
   chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.cargo"
-
-  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/ssh-agent.conf"
-SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR}/ssh-agent.socket}
-EOF
-  cat <<'EOF' > /etc/profile.d/ssh-agent.sh
-if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "/run/user/$(id -u)/ssh-agent.socket" ]; then
-  export SSH_AUTH_SOCK="/run/user/$(id -u)/ssh-agent.socket"
-fi
-EOF
-  chmod 644 /etc/profile.d/ssh-agent.sh
-
-  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/cargo.conf"
-PATH=${HOME}/.cargo/bin:${PATH}
-EOF
-  cat <<'EOF' > /etc/profile.d/cargo.sh
-case ":$PATH:" in
-  *":$HOME/.cargo/bin:"*) ;;
-  *) export PATH="$HOME/.cargo/bin:$PATH" ;;
-esac
-EOF
-  chmod 644 /etc/profile.d/cargo.sh
-
-  cat <<'EOF' > "/home/${USERNAME}/.config/environment.d/nvm.conf"
-NVM_DIR=${HOME}/.nvm
-PATH=${HOME}/.nvm/current-bin:${HOME}/.npm-global/bin:${PATH}
-EOF
-  cat <<'EOF' > /etc/profile.d/nvm.sh
-export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-if [ -s "$NVM_DIR/nvm.sh" ]; then
-  . "$NVM_DIR/nvm.sh"
-fi
-if [ -n "${BASH_VERSION:-}" ] && [ -s "$NVM_DIR/bash_completion" ]; then
-  . "$NVM_DIR/bash_completion"
-fi
-if [ -d "$HOME/.npm-global/bin" ]; then
-  case ":$PATH:" in
-    *":$HOME/.npm-global/bin:"*) ;;
-    *) export PATH="$HOME/.npm-global/bin:$PATH" ;;
-  esac
-fi
-EOF
-  chmod 644 /etc/profile.d/nvm.sh
 fi
 
 # When only NVIDIA VA-API is present (no Intel/AMD VA-API encoder), point libva at nvidia_drv_video.so
@@ -3224,115 +3010,8 @@ chmod 644 /etc/firefox/policies/policies.json
 # pixel dimensions by --scale while leaving the output scale at 1. Instead, pre-seed
 # kwinoutputconfig.json so KWin applies the requested integer/fractional scale natively on
 # first boot (and preserves any later changes made in System Settings).
-cat <<EOF > "/home/${USERNAME}/.config/systemd/user/plasma-kwin_wayland.service.d/headless.conf"
-[Service]
-ExecStart=
-ExecStart=/usr/bin/kwin_wayland_wrapper --xwayland --virtual --width ${WIDTH} --height ${HEIGHT} --no-lockscreen
-EOF
 
 printf '%s\n' "$KWIN_OUTPUT_CONFIG_JSON" > "/home/${USERNAME}/.config/kwinoutputconfig.json"
-
-# Allow the container desktop user to reboot/power off the container from the
-# headless Plasma session (which runs under a lingering systemd --user manager
-# with no active logind seat session, so polkit would otherwise challenge and
-# reject non-interactive plasma-shutdown / unprivileged systemctl reboot calls).
-mkdir -p /etc/polkit-1/rules.d
-cat <<EOF > /etc/polkit-1/rules.d/50-container-power.rules
-polkit.addRule(function(action, subject) {
-    if (subject.user === "${USERNAME}" &&
-        (action.id === "org.freedesktop.login1.reboot" ||
-         action.id === "org.freedesktop.login1.reboot-multiple-sessions" ||
-         action.id === "org.freedesktop.login1.reboot-ignore-inhibit" ||
-         action.id === "org.freedesktop.login1.power-off" ||
-         action.id === "org.freedesktop.login1.power-off-multiple-sessions" ||
-         action.id === "org.freedesktop.login1.power-off-ignore-inhibit" ||
-         action.id === "org.freedesktop.login1.halt" ||
-         action.id === "org.freedesktop.login1.halt-multiple-sessions" ||
-         action.id === "org.freedesktop.login1.halt-ignore-inhibit" ||
-         action.id === "org.freedesktop.login1.set-wall-message")) {
-        return polkit.Result.YES;
-    }
-});
-EOF
-chmod 644 /etc/polkit-1/rules.d/50-container-power.rules
-
-# Allow the container desktop admin user (in wheel) to manage Flatpak and PackageKit
-# software from CLI and KDE Discover in the headless lingering session (where there is
-# no active local logind seat session for polkit's subject.active/subject.local checks
-# or polkit-kde-authentication-agent-1, which would otherwise reject Flatpak Deploy and
-# Discover installs with "Flatpak system operation Deploy not allowed for user").
-cat <<EOF > /etc/polkit-1/rules.d/50-container-software.rules
-polkit.addRule(function(action, subject) {
-    if (subject.user === "${USERNAME}" && subject.isInGroup("wheel") &&
-        ((action.id.indexOf("org.freedesktop.Flatpak.") === 0 &&
-          action.id !== "org.freedesktop.Flatpak.override-parental-controls") ||
-         action.id.indexOf("org.freedesktop.packagekit.") === 0)) {
-        return polkit.Result.YES;
-    }
-});
-EOF
-chmod 644 /etc/polkit-1/rules.d/50-container-software.rules
-
-# Systemd user service that starts the KDE Plasma Wayland session on container boot.
-# Restart=always ensures logging out of Plasma cleanly restarts the headless session
-# and KRdp (like returning to a display manager) instead of leaving port 3389 dead.
-cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/plasma-headless-session.service"
-[Unit]
-Description=Headless KDE Plasma Wayland Session
-After=dbus.service pipewire.service wireplumber.service
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-Environment=XDG_SESSION_TYPE=wayland
-Environment=XDG_CURRENT_DESKTOP=KDE
-Environment=KDE_SESSION_VERSION=6
-Environment=DESKTOP_SESSION=plasma
-Environment=QT_QPA_PLATFORM=wayland
-ExecStart=/usr/bin/startplasma-wayland
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-EOF
-
-# Configure KRdp to authenticate the container user via PAM (SystemUserEnabled=true)
-# so no password is stored on disk or passed on the krdpserver command line.
-cat <<EOF > "/home/${USERNAME}/.config/krdpserverrc"
-[General]
-Autostart=true
-Certificate=/home/${USERNAME}/.config/krdp/tls.crt
-CertificateKey=/home/${USERNAME}/.config/krdp/tls.key
-ExclusiveMode=false
-ListenPort=3389
-SystemUserEnabled=true
-EOF
-
-# Drop-in on Fedora's packaged app-org.kde.krdpserver.service so xdg-desktop-portal
-# derives app_id="org.kde.krdpserver" from the cgroup and bypasses the consent prompt
-# via PermissionStore pre-authorization. Ordering after graphical-session.target and
-# pulling in the portal services ensures portals are ready before KRdp accepts clients
-# and that KRdp stops cleanly before portals tear down on logout. NoNewPrivileges=false
-# ensures pam_unix can invoke setuid-root unix_chkpwd to verify the user's password.
-cat <<'EOF' > "/home/${USERNAME}/.config/systemd/user/app-org.kde.krdpserver.service.d/headless.conf"
-[Unit]
-Wants=xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service
-After=plasma-workspace.target graphical-session.target plasma-kwin_wayland.service xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service pipewire.service wireplumber.service
-PartOf=graphical-session.target
-StartLimitIntervalSec=0
-
-[Service]
-NoNewPrivileges=false
-ExecStartPre=/usr/bin/busctl --user call \
-  org.freedesktop.impl.portal.PermissionStore \
-  /org/freedesktop/impl/portal/PermissionStore \
-  org.freedesktop.impl.portal.PermissionStore \
-  SetPermission sbssas \
-  kde-authorized true remote-desktop org.kde.krdpserver 1 yes
-Restart=always
-RestartSec=3
-EOF
 
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
 loginctl enable-linger "$USERNAME"
@@ -3397,6 +3076,7 @@ REMOTE_EOF
       "connect=tcp:127.0.0.1:22"
   fi
 
+  python3 "$SETUP_SCRIPT_DIR/ansible/manage.py" --record "$CONTAINER_NAME" "${desktop_settings[@]}"
   log "Waiting for sshd (port 22) and KRdp server (port 3389) to listen inside container..."
   SSH_READY=false
   for _ in $(seq 1 15); do
