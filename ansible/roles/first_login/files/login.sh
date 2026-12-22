@@ -133,14 +133,6 @@ cat <<'EOF' >/etc/firefox/policies/policies.json
 EOF
 chmod 644 /etc/firefox/policies/policies.json
 
-# Configure KWin Wayland to run with a virtual framebuffer at the requested physical resolution.
-# Do NOT pass --scale to kwin_wayland --virtual: KWin multiplies the virtual output's physical
-# pixel dimensions by --scale while leaving the output scale at 1. Instead, pre-seed
-# kwinoutputconfig.json so KWin applies the requested integer/fractional scale natively on
-# first boot (and preserves any later changes made in System Settings).
-
-printf '%s\n' "$KWIN_OUTPUT_CONFIG_JSON" >"/home/${USERNAME}/.config/kwinoutputconfig.json"
-
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
 
 # Wait for the lingering user manager to become active

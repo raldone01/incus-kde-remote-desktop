@@ -125,7 +125,18 @@ fleet run unless they should use the defaults.
 
 ## Repeatable acceptance check
 
-Use a disposable copy with no conflicting proxy devices or shared writable
+The [Molecule scenarios](../tests/README.md#molecule-scenarios) automate
+enrollment, drift recovery and fleet isolation on disposable Fedora guests.
+Run them individually from the repository root.
+
+```bash
+./tests/run-tests.sh --adoption
+./tests/run-tests.sh --drift
+./tests/run-tests.sh --fleet
+```
+
+For a rehearsal with an actual legacy desktop, use a disposable copy with
+no conflicting proxy devices or shared writable
 host mounts. Run the unit suite, inspect and adopt, then confirm a second
 adoption fails. Record checksums of authorized_keys, the TLS key and certificate
 before applying. Change RestartSec in the copy's plasma-headless-session.service.

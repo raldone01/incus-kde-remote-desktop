@@ -56,6 +56,8 @@ done
 mapfile -t SHELL_SCRIPTS < <(
   find "$REPO_ROOT" \
     -path "${REPO_ROOT}/.git" -prune -o \
+    -path "${REPO_ROOT}/.venv" -prune -o \
+    -path "${REPO_ROOT}/.ansible" -prune -o \
     -path "${REPO_ROOT}/.rpm-cache" -prune -o \
     -type f -name '*.sh' -print |
     sort

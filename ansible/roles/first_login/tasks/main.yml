@@ -4,6 +4,16 @@
   changed_when: true
   when: desktop.dev_tools or desktop.antigravity
 
+# Expanding JSON into a bash -c argument makes Bash consume its quotes.
+# Set the scale only at creation so later changes in System Settings survive.
+- name: Seed the virtual output before Plasma starts
+  ansible.builtin.copy:
+    content: "{{ lookup('env', 'KWIN_OUTPUT_CONFIG_JSON') | from_json | to_nice_json }}"
+    dest: "{{ config_dir }}/kwinoutputconfig.json"
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0600'
+
 - name: Initialize credentials and seed preferences only on first installation
   block:
     - name: Stage wallet initialization program
@@ -20,7 +30,6 @@
       environment:
         USERNAME: "{{ desktop.user }}"
         CONTAINER_NAME: "{{ inventory_hostname }}"
-        KWIN_OUTPUT_CONFIG_JSON: "{{ lookup('env', 'KWIN_OUTPUT_CONFIG_JSON') }}"
         INSTALL_DEV_TOOLS: "{{ desktop.dev_tools | ternary('true', 'false') }}"
         VAAPI_AMD: "{{ lookup('env', 'VAAPI_AMD') }}"
         VAAPI_INTEL: "{{ lookup('env', 'VAAPI_INTEL') }}"

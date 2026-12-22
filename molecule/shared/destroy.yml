@@ -1,0 +1,9 @@
+---
+- name: Manage disposable Incus instances (destroy)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run fixture destroy
+      ansible.builtin.command: "{{ ansible_playbook_python }} {{ playbook_dir }}/fixture.py destroy"
+      changed_when: true

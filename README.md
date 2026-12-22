@@ -279,3 +279,7 @@ then start it again. Restoring discards later changes on the guest root disk.
 
 See the [migration plan and ownership table](docs/ansible-migration.md) for
 inference rules, remaining bootstrap-only features and verification steps.
+
+## Testing
+
+See the [test suite](tests/README.md) for controller checks, Molecule scenarios and live desktop tests.

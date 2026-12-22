@@ -16,3 +16,9 @@ if ! ./tests/run-tests.sh --unit-only; then
   printf '[pre-commit] Commit blocked: quick unit tests failed.\n' >&2
   exit 1
 fi
+
+if command -v ansible-lint >/dev/null && command -v ansible-playbook >/dev/null; then
+  ./tests/run-tests.sh --ansible
+else
+  printf '[pre-commit] Skipping Ansible checks. Install tests/requirements.txt to enable them.\n'
+fi

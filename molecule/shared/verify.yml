@@ -1,0 +1,34 @@
+---
+- name: Verify the scenario
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Check the result through Incus and the public CLI
+      ansible.builtin.command: "{{ ansible_playbook_python }} {{ playbook_dir }}/scenario.py verify"
+      register: result
+      changed_when: false
+
+    - name: Report integration checks
+      ansible.builtin.debug:
+        var: result.stdout_lines
+
+- name: Verify source build
+  hosts: incus_desktops
+  gather_facts: false
+  tasks:
+    - name: Check FFmpeg branch, build stamp and KRdp runtime dependencies
+      ansible.builtin.shell: |
+        set -eu
+        cd /var/cache/incus-kde
+        test "$(git -C ffmpeg branch --show-current)" = fix/scale-vulkan-output-size
+        test "$(git -C ffmpeg remote get-url origin)" = https://code.ffmpeg.org/raldone01/FFmpeg.git
+        test -s installed
+        /usr/local/ffmpeg-git/bin/ffmpeg -version
+        libs=$(ldd /usr/bin/krdpserver)
+        grep -F /usr/local/lib64/libKPipeWireRecord.so.6 <<< "$libs"
+        grep -F /usr/local/ffmpeg-git/lib64/libavcodec.so <<< "$libs"
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: lookup('env', 'MOLECULE_SCENARIO_NAME') == 'vulkan'

@@ -56,10 +56,19 @@
   changed_when: false
   failed_when: ssh_agent_status.rc != 0 and not ansible_check_mode
 
-- name: Enable socket activation for the desktop user's SSH agent
-  ansible.builtin.command:
-    argv: [systemctl, --user, -M, "{{ desktop.user }}@", enable, --now, ssh-agent.socket]
+- name: Restore socket activation for the desktop user's SSH agent
   when: >-
     'UnitFileState=enabled' not in ssh_agent_status.stdout_lines or
     'ActiveState=active' not in ssh_agent_status.stdout_lines
-  changed_when: true
+  block:
+    - name: Preview socket activation
+      ansible.builtin.debug:
+        msg: Would enable ssh-agent.socket and start listening
+      when: ansible_check_mode
+      changed_when: true
+
+    - name: Enable the SSH agent socket
+      ansible.builtin.command:
+        argv: [systemctl, --user, -M, "{{ desktop.user }}@", enable, --now, ssh-agent.socket]
+      when: not ansible_check_mode
+      changed_when: true

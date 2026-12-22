@@ -1,0 +1,4 @@
+---
+incus_desktops:
+  hosts:
+    fixture.invalid:

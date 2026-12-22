@@ -1,32 +1,51 @@
-# Test Suite
+# Test suite
 
-Tests cover the Incus launcher, Ansible roles, dynamic inventory, manifest
-validation and onboarding. The unit suite runs without Incus or Ansible.
-Integration tests use the [controller prerequisites](../README.md#2-check-the-controller).
-
-To check the playbooks without a daemon, supply an inline test inventory
-and run only the parser from the repository root.
+The unit tests run without Ansible or Incus. For the live scenarios, install
+the [controller prerequisites](../README.md#2-check-the-controller) and use
+a virtual environment from the repository root.
 
 ```bash
-for play in create adopt site; do
-  ansible-playbook -i incus_desktops, --syntax-check "ansible/$play.yml"
-done
-```
-
-The ephemeral integration run checks the new manifest permissions and previews
-managed configuration before exercising desktop services. See the [migration
-acceptance check](../docs/ansible-migration.md#repeatable-acceptance-check) for
-legacy guest tests.
-
-Tests whose host prerequisites are missing (Incus daemon, NVIDIA GPU / `nvidia-container-cli`, host Vulkan / Vulkan Video, VA-API, FreeRDP 3 dev headers, etc.) are automatically skipped with an explicit reason.
-
-## Common Commands
-
-### Fast unit & static regression tests (no Incus required)
-
-```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r tests/requirements.txt
 ./tests/run-tests.sh --unit-only
+./tests/run-tests.sh --ansible
+./tests/run-tests.sh --all --rpm-cache
 ```
+
+The Ansible check uses a static test inventory for syntax checks and offline
+lint. The pre-commit hook runs it when Ansible and ansible-lint are installed.
+
+## Molecule scenarios
+
+Run one scenario with `molecule test -s adoption` or
+`./tests/run-tests.sh --adoption`. Each scenario uses the actual Incus
+connection and runs the production site playbook twice. Molecule fails if the
+second run reports changes.
+
+| Scenario | What it exercises |
+| --- | --- |
+| default | Fresh development desktop, SSH, limits, ACLs, Docker, VS Code, visual RDP, logout and reboot |
+| minimal | Desktop without development tools, Docker, VS Code or GPU, including lazy SSH agent activation |
+| adoption | Inspect and adopt a guest without a manifest, reject duplicate enrollment, preserve credentials and user preferences |
+| drift | Preview missing packages, changed service settings, removed policies and a disabled socket, then repair and preview again |
+| fleet | Two different resolutions, unmanaged and stopped guests, and isolation of a malformed manifest |
+| vulkan | Build the FFmpeg fix branch and KPipeWire, check idempotence, restart and inspect KRdp library mappings |
+
+The full run provisions a development guest and a stopped minimal seed.
+Each remaining scenario gets a disposable copy. The fleet scenario uses
+five guests at once. Allow space for Fedora packages and the source build.
+Individual scenarios also work without a seed. Molecule limits inventory to
+randomly named fixtures and destroys them after testing. If interrupted,
+use `molecule destroy -s NAME` in the same Incus project. The optional RPM
+cache is retained between runs.
+
+## Standalone integration tests
+
+With custom setup arguments, an existing container, `--integration-only`,
+`--keep-container` or individual probe flags, the runner uses the standalone
+shell probes. In this mode `--all` enables all slow probes on that guest.
+Hardware-specific checks report skips when prerequisites are unavailable.
 
 ### Standard suite (unit + integration on an ephemeral container)
 
@@ -39,10 +58,10 @@ Tests whose host prerequisites are missing (Incus daemon, NVIDIA GPU / `nvidia-c
 
 Provisions a temporary Fedora Incus container (with SSH key, RDP/SSH host proxies, CPU/memory/storage limits, and `--egress-only`), runs all fast integration checks, and deletes the container automatically on exit.
 
-### Full end-to-end suite (including slow / opt-in tests)
+### Slow probes on a single guest
 
 ```bash
-./tests/run-tests.sh --all
+./tests/run-tests.sh --integration-only --all
 ```
 
 Enables all opt-in tests:
@@ -55,7 +74,7 @@ Enables all opt-in tests:
 ```bash
 # Full test suite including CUDA compilation, GPU kernel execution, nested Docker --gpus all,
 # and KRdp Vulkan Video (auto-enabled when a hardware Vulkan GPU is passed through):
-./tests/run-tests.sh --all
+./tests/run-tests.sh --integration-only --all
 
 # Skip the custom FFmpeg-git + kpipewire Vulkan build (use stock Fedora kpipewire):
 ./tests/run-tests.sh --all -- --no-workaround-kpipewire-vulkan
@@ -126,8 +145,8 @@ Anything after `--` is forwarded directly to `setup-fedora-kde-rdp.sh` when prov
 ## Layout
 
 - [`run-tests.sh`](run-tests.sh) — Main entry point (unit + integration)
-- [`test-unit.sh`](test-unit.sh) — Fast CLI parsing, validation, GPU/VA-API resolution, and static regression tests
-- [`test-integration.sh`](test-integration.sh) — End-to-end Incus container integration suite
+- [`test-unit.sh`](test-unit.sh) — Fast CLI parsing, validation, GPU/VA-API resolution, KWin scaling and KWallet tests
+- [`test-integration.sh`](test-integration.sh) — Entry point for the [live probes](integration/)
 - [`lib.sh`](lib.sh) — Shared assertion and summary helpers
 - [`helpers/quadrant-test.qml`](helpers/quadrant-test.qml) — Fullscreen 4-quadrant color-switching QML app for RDP visual testing
 - [`helpers/rdp-visual-test.c`](helpers/rdp-visual-test.c) — Headless FreeRDP 3 client for 4-quadrant visual/resize verification and H.264 GFX probing

@@ -1,0 +1,9 @@
+---
+- name: Manage disposable Incus instances (create)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run fixture create
+      ansible.builtin.command: "{{ ansible_playbook_python }} {{ playbook_dir }}/fixture.py create"
+      changed_when: true

@@ -1,0 +1,27 @@
+---
+- name: Prepare disposable desktops
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    scenario: "{{ lookup('env', 'MOLECULE_SCENARIO_NAME') }}"
+  tasks:
+    - name: Require a running fixture
+      ansible.builtin.assert:
+        that: groups.incus_desktops | length > 0
+
+    - name: Exercise enrollment and update commands
+      ansible.builtin.command: "{{ ansible_playbook_python }} {{ playbook_dir }}/scenario.py prepare"
+      changed_when: true
+      when: scenario in ['fleet', 'adoption', 'drift']
+
+- name: Request a source build independently of encoder hardware
+  hosts: incus_desktops
+  gather_facts: false
+  tasks:
+    - name: Enable the Vulkan workaround
+      ansible.builtin.replace:
+        path: /etc/incus-kde.json
+        regexp: '"kpipewire_vulkan":\s*false'
+        replace: '"kpipewire_vulkan": true'
+      when: lookup('env', 'MOLECULE_SCENARIO_NAME') == 'vulkan'
