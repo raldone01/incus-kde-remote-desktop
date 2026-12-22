@@ -1,0 +1,8 @@
+- name: Identify the guest distribution
+  ansible.builtin.setup:
+    gather_subset: ["!all", "!min", distribution]
+    filter: "ansible_distribution*"
+
+- name: Require Fedora
+  ansible.builtin.assert:
+    that: ansible_facts.distribution == 'Fedora'

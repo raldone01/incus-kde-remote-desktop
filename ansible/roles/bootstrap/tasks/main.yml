@@ -1,0 +1,32 @@
+- name: Configure selected hardware, repositories and third-party installers
+  ansible.builtin.command: bash "{{ role_path }}/files/install.sh" system
+  delegate_to: localhost
+  changed_when: true
+
+- name: Identify available device groups
+  ansible.builtin.getent:
+    database: group
+
+- name: Create the desktop account
+  ansible.builtin.user:
+    name: "{{ desktop.user }}"
+    groups: "{{ ['wheel', 'render', 'video', 'docker'] | intersect(ansible_facts.getent_group.keys() | list) }}"
+    append: true
+    create_home: true
+
+- name: Prepare desktop directories
+  ansible.builtin.file:
+    path: "/home/{{ desktop.user }}/{{ item }}"
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    state: directory
+    mode: '0700'
+  loop: [.config, .config/krdp, .ssh]
+
+- name: Set initial authorized keys
+  ansible.builtin.copy:
+    src: "{{ lookup('env', 'TMP_AUTH_KEYS_FILE') }}"
+    dest: "/home/{{ desktop.user }}/.ssh/authorized_keys"
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0600'

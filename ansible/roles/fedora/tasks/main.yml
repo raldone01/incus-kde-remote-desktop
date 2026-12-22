@@ -1,0 +1,21 @@
+- name: Validate Fedora
+  ansible.builtin.import_tasks: release.yml
+  tags: always
+
+- name: Install Fedora desktop and codec packages
+  ansible.builtin.dnf5:
+    name: >-
+      {{ (fedora_packages | reject('equalto', 'ffmpeg-free') | list)
+         + (['openssl3-libs'] if ansible_facts.distribution_major_version | int >= 45 else [])
+         + (['ffmpeg'] if desktop.nonfree_ffmpeg and not initializing else ['ffmpeg-free']) }}
+    state: present
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  tags: packages
+
+- name: Upgrade installed RPMs on request
+  ansible.builtin.dnf5:
+    name: '*'
+    state: latest
+    update_cache: true
+  tags: [never, upgrade]

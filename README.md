@@ -26,15 +26,15 @@ newgrp incus-admin
 
 ### 2. Check the controller
 
-Run from a full checkout. Keep the script and the adjacent `ansible/` directory
-together. The host needs Python 3, Ansible and the `community.general.incus`
-connection plugin. The guest needs Python 3 and the Fedora DNF5 bindings.
+Run from a full checkout. Keep the script and the adjacent `lib/` and `ansible/` directories
+together. The host needs Python 3, Ansible Core 2.19 or newer and the `community.general.incus`
+connection plugin. Creation bootstraps Python 3 and the Fedora DNF5 bindings inside the guest.
 No SSH keys or Ansible installation in the guest are needed for maintenance.
 
 ```bash
 ansible-doc -t connection community.general.incus
 # If using ansible-core without the collection
-ansible-galaxy collection install 'community.general:>=8.2.0'
+ansible-galaxy collection install -r ansible/requirements.yml
 ```
 
 See [Maintaining desktops](#maintaining-desktops) for existing containers.
@@ -201,6 +201,31 @@ New desktops automatically store their effective settings in
 Incus remains the source of truth for devices, limits and proxies. There is
 no inventory file to maintain on the host.
 
+### Run Ansible directly
+
+From the repository root, `ansible.cfg` selects the dynamic Incus inventory.
+It reads the CLI's current remote and project. Check the target list first.
+The inventory includes running containers, including candidates for adoption.
+The maintenance play skips guests without a manifest.
+
+```bash
+ansible-inventory --graph
+ansible-playbook ansible/adopt.yml --limit work-4k
+ansible-playbook ansible/adopt.yml --limit work-4k -e enroll=true
+ansible-playbook ansible/site.yml --limit work-4k --check --diff
+ansible-playbook ansible/site.yml --limit work-4k
+ansible-playbook ansible/site.yml --tags krdp,policy
+ansible-playbook ansible/site.yml --tags upgrade --check
+```
+
+For adoption corrections, pass e.g.
+`-e '{"desktop_overrides":{"scale":1.5,"dev_tools":false}}'` on both runs.
+Adoption requires a single exact name. Omit `--limit` on the maintenance
+play to target every enrolled running container. Use `-f 2` to cap concurrency
+or `-e desktop_batch=1` for one-at-a-time rollout that stops on failure.
+Use the launcher for creation. It resolves host hardware, creates the instance,
+prepares temporary credentials and invokes `ansible/create.yml` for the guest.
+
 ### Adopt a running desktop created by an earlier script
 
 ```bash
@@ -230,6 +255,12 @@ incus snapshot create work-4k before-ansible
 # Separately upgrade all installed RPMs from configured repositories
 ./setup-fedora-kde-rdp.sh --update work-4k --tags upgrade
 ```
+
+The default run also checks Git revisions for guests with
+`kpipewire_vulkan: true`. The first run after migration builds once to establish
+the revision record. Use `--tags vulkan` for just this role. For custom builds
+supply the same source overrides for each run. See the [source build notes](docs/ansible-migration.md#vulkan-source-builds)
+before updating a guest built from local files.
 
 The default run installs missing RPMs and maintains SSH, Docker when selected,
 Plasma and KRdp units, KRdp PAM settings, polkit rules and development

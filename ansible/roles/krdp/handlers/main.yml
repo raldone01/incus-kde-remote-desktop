@@ -1,0 +1,6 @@
+- name: Reload user units
+  # The user manager is reached through the systemd machine transport.
+  ansible.builtin.command:
+    argv: [systemctl, --user, -M, "{{ desktop.user }}@", daemon-reload]
+  changed_when: true
+  when: not initializing

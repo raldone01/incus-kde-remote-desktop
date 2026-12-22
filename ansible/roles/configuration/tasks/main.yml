@@ -1,0 +1,37 @@
+- name: Check enrollment without requiring guest Python
+  ansible.builtin.raw: test -f /etc/incus-kde.json
+  register: configuration_enrollment
+  failed_when: configuration_enrollment.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+
+- name: Require enrollment for a targeted update
+  ansible.builtin.assert:
+    that: configuration_enrollment.rc == 0
+    fail_msg: Run --inspect and --adopt before updating this guest
+  when: require_enrollment | default(false)
+
+- name: Skip unmanaged containers
+  ansible.builtin.meta: end_host
+  when: configuration_enrollment.rc != 0
+
+- name: Read the guest manifest
+  ansible.builtin.slurp:
+    src: "{{ desktop_manifest }}"
+  register: configuration_manifest
+  no_log: true
+
+- name: Validate guest settings in a dedicated namespace
+  ansible.builtin.set_fact:
+    configuration_desktop: "{{ configuration_manifest.content | b64decode | from_json | desktop_validate }}"
+
+- name: Check the target account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ desktop.user }}"
+
+- name: Require an unprivileged desktop account with its own home
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.getent_passwd[desktop.user][1] | int > 0
+      - ansible_facts.getent_passwd[desktop.user][4] == '/home/' ~ desktop.user

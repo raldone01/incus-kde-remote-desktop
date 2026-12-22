@@ -1,0 +1,7 @@
+- name: Enable the requested Docker daemon
+  ansible.builtin.systemd_service:
+    name: docker.service
+    enabled: true
+    state: started
+  when: desktop.docker
+  tags: docker

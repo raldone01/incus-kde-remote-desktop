@@ -1,0 +1,16 @@
+- name: Install key-only SSH policy
+  ansible.builtin.template:
+    src: ssh.j2
+    dest: /etc/ssh/sshd_config.d/10-hardened.conf
+    mode: '0600'
+    owner: root
+    group: root
+  notify: Reload SSH
+  tags: ssh
+
+- name: Ensure SSH is enabled
+  ansible.builtin.systemd_service:
+    name: sshd.service
+    enabled: true
+    state: started
+  tags: ssh

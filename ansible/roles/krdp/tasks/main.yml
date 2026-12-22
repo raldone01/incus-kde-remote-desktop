@@ -1,0 +1,41 @@
+- name: Ensure headless drop-in directories exist
+  ansible.builtin.file:
+    path: "{{ units }}/{{ item }}.service.d"
+    state: directory
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0755'
+  loop: [plasma-kwin_wayland, app-org.kde.krdpserver]
+  tags: krdp
+
+- name: Maintain headless session and PAM authentication
+  ansible.builtin.template:
+    src: "{{ item.src }}.j2"
+    dest: "{{ item.dest }}"
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0644'
+  loop:
+    - {src: kwin, dest: "{{ units }}/plasma-kwin_wayland.service.d/headless.conf"}
+    - {src: session, dest: "{{ units }}/plasma-headless-session.service"}
+    - {src: krdp, dest: "{{ config_dir }}/krdpserverrc"}
+    - {src: portal, dest: "{{ units }}/app-org.kde.krdpserver.service.d/headless.conf"}
+  notify: Reload user units
+  tags: krdp
+
+- name: Keep the user manager available at boot
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ desktop.user }}"]
+    creates: "/var/lib/systemd/linger/{{ desktop.user }}"
+  when: not initializing
+  tags: krdp
+
+- name: Restore disabled headless services without restarting the current session
+  ansible.builtin.command:
+    argv: [systemctl, --user, -M, "{{ desktop.user }}@", enable, "{{ item.unit }}"]
+    creates: "{{ units }}/{{ item.target }}.wants/{{ item.unit }}"
+  loop:
+    - {target: default.target, unit: plasma-headless-session.service}
+    - {target: plasma-workspace.target, unit: app-org.kde.krdpserver.service}
+  when: not initializing
+  tags: krdp

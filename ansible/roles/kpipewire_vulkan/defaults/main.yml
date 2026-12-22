@@ -1,0 +1,41 @@
+kpipewire_vulkan_ffmpeg_repo: "{{ lookup('env', 'KPIPEWIRE_VULKAN_FFMPEG_REPO') | default('https://code.ffmpeg.org/raldone01/FFmpeg.git', true) }}"
+kpipewire_vulkan_ffmpeg_version: "{{ lookup('env', 'KPIPEWIRE_VULKAN_FFMPEG_BRANCH') | default('fix/scale-vulkan-output-size', true) }}"
+kpipewire_vulkan_repo: "{{ lookup('env', 'KPIPEWIRE_VULKAN_REPO') | default('https://github.com/raldone01/kpipewire.git', true) }}"
+kpipewire_vulkan_version: "{{ lookup('env', 'KPIPEWIRE_VULKAN_BRANCH') | default('vulkan-video-encoding-upstream', true) }}"
+kpipewire_vulkan_subdir: "{{ lookup('env', 'KPIPEWIRE_VULKAN_PATH') }}"
+kpipewire_vulkan_local_dir: "{{ lookup('env', 'RESOLVED_KPIPEWIRE_LOCAL_DIR') }}"
+kpipewire_vulkan_build_packages:
+  - git
+  - gcc
+  - gcc-c++
+  - make
+  - nasm
+  - cmake
+  - ninja-build
+  - pkgconf-pkg-config
+  - diffutils
+  - extra-cmake-modules
+  - qt6-qtbase-devel
+  - qt6-qtbase-private-devel
+  - qt6-qtdeclarative-devel
+  - kf6-ki18n-devel
+  - kf6-kcoreaddons-devel
+  - pipewire-devel
+  - pipewire-utils
+  - libepoxy-devel
+  - mesa-libEGL-devel
+  - mesa-libgbm-devel
+  - vulkan-headers
+  - vulkan-loader-devel
+  - glslang
+  - glslc
+  - spirv-headers-devel
+  - libdrm-devel
+  - libva-devel
+  - libdav1d-devel
+  - x264-devel
+  - openh264
+  - openh264-devel
+  - libvpx-devel
+  - libwebp-devel
+  - opus-devel

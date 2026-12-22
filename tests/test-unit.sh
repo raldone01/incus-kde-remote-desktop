@@ -545,9 +545,11 @@ fi
 section "Static Regression Guards"
 
 ANSIBLE_DIR="$SCRIPT_DIR/../ansible"
-SCRIPT_TEXT="$(cat "$SETUP_SCRIPT" "$ANSIBLE_DIR"/templates/*.j2 "$ANSIBLE_DIR/site.yml")"
+SCRIPT_TEXT="$(cat "$SETUP_SCRIPT" "$REPO_ROOT"/lib/*.sh "$ANSIBLE_DIR"/roles/*/{templates/*.j2,tasks/*.yml,files/master_preferences,files/*.sh,defaults/*.yml} "$ANSIBLE_DIR"/roles/first_login/files/init_kwallet.py "$ANSIBLE_DIR/site.yml")"
 assert_package() {
-  assert_succeeds "$1" grep -Fxq -- "$3" "$ANSIBLE_DIR/packages/$2"
+  local role=fedora
+  [[ "$2" == dev ]] && role=development
+  assert_succeeds "$1" grep -Fxq -- "  - $3" "$ANSIBLE_DIR/roles/$role/defaults/main.yml"
 }
 assert_not_contains "no legacy password.txt reference" "$SCRIPT_TEXT" "password.txt"
 assert_not_contains "no legacy start-krdp.sh wrapper reference" "$SCRIPT_TEXT" "start-krdp.sh"
@@ -565,16 +567,16 @@ assert_package "plasma-discover-flatpak installed in core packages" core "plasma
 assert_contains "Flathub Flatpak remote configured when flatpak is installed" "$SCRIPT_TEXT" "flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
 assert_package "fedora-appstream-metadata installed in core packages" core "fedora-appstream-metadata"
 assert_package "ffmpeg-free installed in core packages" core "ffmpeg-free"
-assert_contains "install_vscode function present" "$SCRIPT_TEXT" "install_vscode()"
+assert_contains "VS Code repository configured" "$SCRIPT_TEXT" "https://packages.microsoft.com/yumrepos/vscode"
 assert_contains "install_antigravity_app function present" "$SCRIPT_TEXT" "install_antigravity_app()"
 assert_contains "install_antigravity_cli function present" "$SCRIPT_TEXT" "install_antigravity_cli()"
 assert_contains "install_antigravity_app extracts icon.png from app.asar" "$SCRIPT_TEXT" "/opt/antigravity/resources/app.asar"
 assert_contains "install_antigravity_app installs icon into hicolor and pixmaps" "$SCRIPT_TEXT" "/usr/share/pixmaps/antigravity.png"
 assert_contains "install_antigravity_app refreshes hicolor icon cache" "$SCRIPT_TEXT" "gtk-update-icon-cache -f /usr/share/icons/hicolor"
-assert_contains "install_browsers function present" "$SCRIPT_TEXT" "install_browsers()"
-assert_contains "install_browsers installs chromium and firefox" "$SCRIPT_TEXT" "dnf install -y chromium firefox"
-assert_contains "install_browsers configures google-chrome.repo" "$SCRIPT_TEXT" "/etc/yum.repos.d/google-chrome.repo"
-assert_contains "install_browsers installs google-chrome-stable" "$SCRIPT_TEXT" "dnf install -y google-chrome-stable"
+assert_contains "browser role checks architecture" "$SCRIPT_TEXT" "architecture.stdout"
+assert_contains "install_browsers installs chromium and firefox" "$SCRIPT_TEXT" "['chromium', 'firefox']"
+assert_contains "install_browsers configures google-chrome.repo" "$SCRIPT_TEXT" "file: google-chrome"
+assert_contains "install_browsers installs google-chrome-stable" "$SCRIPT_TEXT" "google-chrome-stable"
 assert_contains "install_nonfree_ffmpeg function present" "$SCRIPT_TEXT" "install_nonfree_ffmpeg()"
 assert_contains "install_nonfree_ffmpeg swaps ffmpeg-free for ffmpeg" "$SCRIPT_TEXT" "dnf swap -y ffmpeg-free ffmpeg --allowerasing"
 assert_contains "install_nonfree_ffmpeg installs x264, x265, fdk-aac" "$SCRIPT_TEXT" "fdk-aac"
@@ -598,16 +600,16 @@ assert_contains "install_antigravity_cli uses set -euo pipefail" "$SCRIPT_TEXT" 
 assert_not_contains "no unescaped tilde stripping bug (#~/)" "$SCRIPT_TEXT" '#~/}'
 assert_contains "nvidia-ctk configures Docker runtime" "$SCRIPT_TEXT" "nvidia-ctk runtime configure --runtime=docker"
 assert_contains "nvidia-container-runtime sets no-cgroups = true" "$SCRIPT_TEXT" "no-cgroups = true"
-assert_contains "kpipewire-vulkan workaround function present" "$SCRIPT_TEXT" "apply_kpipewire_vulkan_workaround()"
+assert_contains "kpipewire-vulkan role present" "$SCRIPT_TEXT" "role: kpipewire_vulkan"
 assert_contains "kpipewire-vulkan source resolver present" "$SCRIPT_TEXT" "resolve_kpipewire_vulkan_source()"
 assert_contains "kpipewire-vulkan workaround points to raldone01/kpipewire" "$SCRIPT_TEXT" "https://github.com/raldone01/kpipewire.git"
 assert_contains "kpipewire-vulkan defaults to vulkan-video-encoding-upstream branch" "$SCRIPT_TEXT" 'KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding-upstream'
 assert_contains "FFmpeg uses the Vulkan fix fork" "$SCRIPT_TEXT" "https://code.ffmpeg.org/raldone01/FFmpeg.git"
-assert_contains "FFmpeg defaults to the scale_vulkan fix" "$SCRIPT_TEXT" 'KPIPEWIRE_VULKAN_FFMPEG_BRANCH:-fix/scale-vulkan-output-size'
-assert_contains "FFmpeg clone selects the requested branch" "$SCRIPT_TEXT" '--branch "$KPIPEWIRE_VULKAN_FFMPEG_BRANCH" -- "$KPIPEWIRE_VULKAN_FFMPEG_REPO"'
+assert_contains "FFmpeg defaults to the scale_vulkan fix" "$SCRIPT_TEXT" 'fix/scale-vulkan-output-size'
+assert_contains "FFmpeg clone selects the requested branch" "$SCRIPT_TEXT" 'version: "{{ kpipewire_vulkan_ffmpeg_version }}"'
 assert_contains "kpipewire-vulkan enables Vulkan, VA-API, libdrm, x264, openh264 in FFmpeg-git" "$SCRIPT_TEXT" "--enable-libopenh264"
-assert_contains "kpipewire-vulkan installs real SPIR-V compiler tools for scale_vulkan" "$SCRIPT_TEXT" "glslang glslc spirv-headers-devel"
-assert_contains "kpipewire-vulkan installs real openh264-devel and x264-devel" "$SCRIPT_TEXT" "x264-devel openh264 openh264-devel"
+assert_contains "kpipewire-vulkan installs real SPIR-V compiler tools for scale_vulkan" "$SCRIPT_TEXT" $'  - glslang\n  - glslc\n  - spirv-headers-devel'
+assert_contains "kpipewire-vulkan installs real openh264-devel and x264-devel" "$SCRIPT_TEXT" $'  - x264-devel\n  - openh264\n  - openh264-devel'
 assert_contains "kpipewire-vulkan installs early-boot ldconfig persistence service" "$SCRIPT_TEXT" "/etc/systemd/system/kpipewire-vulkan-ldconfig.service"
 assert_contains "kpipewire-vulkan-ldconfig.service runs plain ldconfig -X" "$SCRIPT_TEXT" "ExecStart=/usr/sbin/ldconfig -X"
 assert_contains "kpipewire-vulkan-ldconfig.service ordered before sysinit.target" "$SCRIPT_TEXT" "Before=sysinit.target systemd-update-done.service shutdown.target"
@@ -660,7 +662,7 @@ assert_contains "NetworkManager disabled and masked to prevent Discover/PackageK
 assert_contains "plasma-headless-session.service uses Restart=always for logout recovery" "$SCRIPT_TEXT" "Restart=always"
 assert_contains "systemd user session/KRdp units disable start burst limits" "$SCRIPT_TEXT" "StartLimitIntervalSec=0"
 assert_contains "KRdp drop-in pulls in portal services before starting" "$SCRIPT_TEXT" "Wants=xdg-desktop-portal.service plasma-xdg-desktop-portal-kde.service"
-assert_contains "openssl3-libs installed by default on Fedora 45+" "$SCRIPT_TEXT" "CORE_EXTRA_PKGS+=(openssl3-libs)"
+assert_contains "openssl3-libs installed by default on Fedora 45+" "$SCRIPT_TEXT" "['openssl3-libs'] if ansible_facts.distribution_major_version | int >= 45"
 assert_contains "VS Code and Antigravity pinned to Kickoff Start Menu Favorites" "$SCRIPT_TEXT" "kicker-extra-favoritesrc"
 assert_contains "VS Code desktop launcher checked for Kickoff pinning" "$SCRIPT_TEXT" "com.microsoft.VSCode.desktop"
 assert_contains "Antigravity desktop launcher checked for Kickoff pinning" "$SCRIPT_TEXT" "antigravity.desktop"

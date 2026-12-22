@@ -1,7 +1,0 @@
-moby-engine
-docker-cli
-docker-compose
-docker-buildx
-containerd
-fuse-overlayfs
-iptables-nft

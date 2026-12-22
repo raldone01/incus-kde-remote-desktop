@@ -1,0 +1,7 @@
+ansible_python_interpreter: /usr/bin/python3
+desktop_manifest: /etc/incus-kde.json
+config_dir: "/home/{{ desktop.user }}/.config"
+units: "{{ config_dir }}/systemd/user"
+download_retries: 5
+download_delay: 5
+initializing: false

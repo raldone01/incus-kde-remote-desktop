@@ -1,0 +1,12 @@
+- name: Inspect or enroll one legacy desktop
+  hosts: incus_desktops
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Limit enrollment to one named guest
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - ansible_limit | default('') == inventory_hostname
+  roles:
+    - enrollment

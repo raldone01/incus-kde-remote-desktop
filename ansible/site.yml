@@ -1,149 +1,18 @@
-- name: Maintain Fedora headless desktops
-  hosts: all
-  connection: community.general.incus
+- name: Maintain enrolled Fedora desktops
+  hosts: incus_desktops
   gather_facts: false
+  serial: "{{ desktop_batch | default('100%') }}"
   vars:
-    ansible_python_interpreter: /usr/bin/python3
-    config_dir: "/home/{{ desktop.user }}/.config"
-    units: "{{ config_dir }}/systemd/user"
-  tasks:
-    - name: Identify Fedora release
-      ansible.builtin.command: rpm -E %fedora
-      register: release
-      changed_when: false
-      check_mode: false
-      tags: always
-
-    - name: Require Fedora
-      ansible.builtin.assert:
-        that: release.stdout is match('^[0-9]+$')
-      tags: always
-
-    - name: Install missing desktop packages
-      ansible.builtin.dnf5:
-        name: >-
-          {{ (lookup('file', 'packages/core').splitlines() | reject('equalto', 'ffmpeg-free') | list)
-             + (['openssl3-libs'] if release.stdout | int >= 45 else [])
-             + (['ffmpeg'] if desktop.nonfree_ffmpeg else ['ffmpeg-free'])
-             + (lookup('file', 'packages/dev').splitlines() if desktop.dev_tools else [])
-             + (lookup('file', 'packages/docker').splitlines() if desktop.docker else [])
-             + (['chromium', 'firefox'] if desktop.browsers else [])
-             + (['code'] if desktop.vscode else [])
-             + (['egl-gbm', 'egl-wayland', 'egl-wayland2'] if desktop.nvidia else [])
-             + (['cuda-toolkit', 'nvtop'] if desktop.cuda else []) }}
-        state: present
-      tags: packages
-
-    - name: Upgrade installed RPMs on request
-      ansible.builtin.dnf5:
-        name: '*'
-        state: latest
-        update_cache: true
-      tags: [never, upgrade]
-
-    - name: Install key-only SSH policy
-      ansible.builtin.template:
-        src: ssh.j2
-        dest: /etc/ssh/sshd_config.d/10-hardened.conf
-        mode: '0600'
-        owner: root
-        group: root
-      notify: Reload SSH
-      tags: ssh
-
-    - name: Ensure SSH is enabled
-      ansible.builtin.systemd_service:
-        name: sshd.service
-        enabled: true
-        state: started
-      tags: ssh
-
-    - name: Enable the requested Docker daemon
-      ansible.builtin.systemd_service:
-        name: docker.service
-        enabled: true
-        state: started
-      when: desktop.docker
-      tags: docker
-
-    - name: Ensure headless drop-in directories exist
-      ansible.builtin.file:
-        path: "{{ units }}/{{ item }}.service.d"
-        state: directory
-        owner: "{{ desktop.user }}"
-        group: "{{ desktop.user }}"
-        mode: '0755'
-      loop: [plasma-kwin_wayland, app-org.kde.krdpserver]
-      tags: krdp
-
-    - name: Maintain headless session and PAM authentication
-      ansible.builtin.template:
-        src: "{{ item.src }}.j2"
-        dest: "{{ item.dest }}"
-        owner: "{{ desktop.user }}"
-        group: "{{ desktop.user }}"
-        mode: '0644'
-      loop:
-        - {src: kwin, dest: "{{ units }}/plasma-kwin_wayland.service.d/headless.conf"}
-        - {src: session, dest: "{{ units }}/plasma-headless-session.service"}
-        - {src: krdp, dest: "{{ config_dir }}/krdpserverrc"}
-        - {src: portal, dest: "{{ units }}/app-org.kde.krdpserver.service.d/headless.conf"}
-      notify: Reload user units
-      tags: krdp
-
-    - name: Allow desktop power actions and software management in a lingering session
-      ansible.builtin.template:
-        src: "{{ item.src }}.j2"
-        dest: "{{ item.dest }}"
-        owner: root
-        group: root
-        mode: '0644'
-      loop:
-        - {src: power, dest: /etc/polkit-1/rules.d/50-container-power.rules}
-        - {src: software, dest: /etc/polkit-1/rules.d/50-container-software.rules}
-      tags: policy
-
-    - name: Expose development tools to login shells
-      ansible.builtin.template:
-        src: "{{ item | basename }}.j2"
-        dest: "{{ item }}"
-        owner: root
-        group: root
-        mode: '0644'
-      loop:
-        - /etc/profile.d/ssh-agent.sh
-        - /etc/profile.d/cargo.sh
-        - /etc/profile.d/nvm.sh
-      when: desktop.dev_tools
-      tags: environment
-
-    - name: Prepare graphical environment directory
-      ansible.builtin.file:
-        path: "{{ config_dir }}/environment.d"
-        state: directory
-        owner: "{{ desktop.user }}"
-        group: "{{ desktop.user }}"
-        mode: '0755'
-      when: desktop.dev_tools or desktop.cuda
-      tags: environment
-
-    - name: Expose selected tools to Plasma
-      ansible.builtin.template:
-        src: "{{ item }}.conf.j2"
-        dest: "{{ config_dir }}/environment.d/{{ item }}.conf"
-        owner: "{{ desktop.user }}"
-        group: "{{ desktop.user }}"
-        mode: '0644'
-      loop: >-
-        {{ (['ssh-agent', 'cargo', 'nvm'] if desktop.dev_tools else [])
-           + (['cuda'] if desktop.cuda else []) }}
-      notify: Reload user units
-      tags: environment
-
-  handlers:
-    - name: Reload SSH
-      ansible.builtin.shell: /usr/sbin/sshd -t && systemctl reload sshd.service
-
-    - name: Reload user units
-      ansible.builtin.command: systemctl --user -M {{ desktop.user }}@ daemon-reload
-      when: not initializing
+    desktop: "{{ configuration_desktop }}"
+  roles:
+    - {role: configuration, tags: always}
+    - fedora
+    - docker
+    - applications
+    - development
+    - ssh
+    - krdp
+    - policy
+    - role: kpipewire_vulkan
+      when: desktop.kpipewire_vulkan
+      tags: vulkan

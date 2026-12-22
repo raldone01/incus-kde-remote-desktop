@@ -1,0 +1,31 @@
+- name: Collect desktop evidence
+  ansible.builtin.command:
+    argv: [python3, "-"]
+    stdin: "{{ lookup('file', 'probe.py') }}"
+  register: enrollment_evidence
+  changed_when: false
+  check_mode: false
+
+- name: Display observations
+  ansible.builtin.debug:
+    msg:
+      devices: "{{ incus_devices }}"
+      limits: "{{ incus_limits }}"
+      guest: "{{ enrollment_evidence.stdout | from_json }}"
+      nvidia: "{{ incus_nvidia }}"
+
+- name: Infer settings with explicit corrections
+  ansible.builtin.set_fact:
+    enrollment_desktop: >-
+      {{ (enrollment_evidence.stdout | from_json | combine({'nvidia': incus_nvidia}))
+         | desktop_infer(desktop_overrides | default({})) }}
+
+- name: Review proposed settings
+  ansible.builtin.debug:
+    var: enrollment_desktop
+
+- name: Record settings only on explicit adoption
+  ansible.builtin.import_tasks: record.yml
+  vars:
+    desktop: "{{ enrollment_desktop }}"
+  when: enroll | default(false) | bool and not ansible_check_mode

@@ -134,11 +134,11 @@ incus exec <container> -- su - <username> -c \
 
 ## Removing the `lxc/incus#4543` Workaround Later
 
-All code for the [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `>= 7.7.0` and `< 7.8`, opt-out via `--no-workaround-incus-4543`) in `setup-fedora-kde-rdp.sh` is fenced between `# >>> BEGIN WORKAROUND: lxc/incus#4543` and `# <<< END WORKAROUND: lxc/incus#4543` markers (default variables, CLI flag cases, version check + `apply_incus_issue_4543_workaround()`, and call site).
+All code for the [lxc/incus#4543](https://github.com/lxc/incus/issues/4543) workaround (auto-applied on NVIDIA containers for Incus `>= 7.7.0` and `< 7.8`, opt-out via `--no-workaround-incus-4543`) in `lib/incus.sh` is fenced between `# >>> BEGIN WORKAROUND: lxc/incus#4543` and `# <<< END WORKAROUND: lxc/incus#4543` markers (default variables, CLI flag cases, version check + `apply_incus_issue_4543_workaround()`, and call site).
 
 Once no supported host runs an affected Incus version:
 
-1. Delete those four marked sections (and the `--no-workaround-incus-4543` / `--workaround-incus-4543` help lines) from `setup-fedora-kde-rdp.sh`.
+1. Delete those four marked sections (and the `--no-workaround-incus-4543` / `--workaround-incus-4543` help lines) from `lib/incus.sh`.
 2. Optionally remove the workaround `unix-char` devices from existing containers:
    ```bash
    for d in nvidiactl nvidia-uvm nvidia-uvm-tools nvidia-modeset nvidia-cap1 nvidia-cap2; do
@@ -150,11 +150,11 @@ Once no supported host runs an affected Incus version:
 
 ## Removing the `kpipewire-vulkan` Workaround Later
 
-All code for `--workaround-kpipewire-vulkan` (local FFmpeg-git build in `/usr/local/ffmpeg-git` + [`raldone01/kpipewire` `vulkan-video-encoding-upstream`](https://github.com/raldone01/kpipewire/tree/vulkan-video-encoding-upstream), `auto`-enabled when a hardware Vulkan GPU is passed through, with optional `--kpipewire-vulkan-repo`, `--kpipewire-vulkan-branch`, and `--kpipewire-vulkan-path` overrides) in `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh` is fenced between `# >>> BEGIN WORKAROUND: kpipewire-vulkan` and `# <<< END WORKAROUND: kpipewire-vulkan` markers.
+The [Ansible Vulkan role](../ansible/roles/kpipewire_vulkan/) owns source checkout, build and verification. Host source selection is in `lib/incus.sh`. See the [migration notes](ansible-migration.md#vulkan-source-builds).
 
 Once upstream Fedora FFmpeg and `kpipewire` ship Vulkan Video encoding:
 
-1. Delete the marked sections (and the `--workaround-kpipewire-vulkan` / `--kpipewire-vulkan-*` help/summary lines) from `setup-fedora-kde-rdp.sh` and `tests/test-integration.sh`.
+1. Remove the role from both playbooks and delete the marked sections (and the `--workaround-kpipewire-vulkan` / `--kpipewire-vulkan-*` help/summary lines) from `lib/incus.sh` and `tests/test-integration.sh`.
 2. On existing containers, revert to Fedora's packaged `kpipewire`:
    ```bash
    incus exec <container> -- bash -c 'systemctl disable --now kpipewire-vulkan-ldconfig.service 2>/dev/null || true; rm -rf /etc/systemd/system/kpipewire-vulkan-ldconfig.service /usr/local/ffmpeg-git /etc/ld.so.conf.d/00-kpipewire-vulkan.conf /usr/local/lib64/libKPipeWire* && systemctl daemon-reload && ldconfig'

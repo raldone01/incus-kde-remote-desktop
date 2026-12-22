@@ -1,0 +1,87 @@
+- name: Install RPM Fusion Free release package
+  ansible.builtin.dnf5:
+    name: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-{{ ansible_facts.distribution_major_version }}.noarch.rpm"
+    state: present
+  when: kpipewire_vulkan_fusion.rc != 0
+
+- name: Install Vulkan build tools
+  ansible.builtin.dnf5:
+    name: "{{ kpipewire_vulkan_build_packages }}"
+    state: present
+    allowerasing: "{{ initializing }}"
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+
+- name: Maintain private source cache
+  ansible.builtin.file:
+    path: /var/cache/incus-kde
+    state: directory
+    mode: '0700'
+
+- name: Check out the selected FFmpeg revision
+  ansible.builtin.git:
+    repo: "{{ kpipewire_vulkan_ffmpeg_repo }}"
+    version: "{{ kpipewire_vulkan_ffmpeg_version }}"
+    dest: /var/cache/incus-kde/ffmpeg
+    depth: 1
+  register: kpipewire_vulkan_ffmpeg_checkout
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+
+- name: Check out the selected KPipeWire revision
+  ansible.builtin.git:
+    repo: "{{ kpipewire_vulkan_repo }}"
+    version: "{{ kpipewire_vulkan_version }}"
+    dest: /var/cache/incus-kde/kpipewire
+    depth: 1
+  when: kpipewire_vulkan_local_dir | length == 0
+  register: kpipewire_vulkan_checkout
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+
+- name: Stage a local KPipeWire tree
+  ansible.builtin.include_tasks: local.yml
+  when: kpipewire_vulkan_local_dir | length > 0
+
+- name: Compute build identity from both checkouts and the compiler recipe
+  ansible.builtin.set_fact:
+    kpipewire_vulkan_signature: >-
+      {{ [kpipewire_vulkan_ffmpeg_checkout.after, kpipewire_vulkan_local_signature if kpipewire_vulkan_local_dir else kpipewire_vulkan_checkout.after,
+          kpipewire_vulkan_subdir, lookup('file', 'build.sh')] | to_json | hash('sha256') }}
+
+- name: Check last successful build
+  ansible.builtin.command: cat /var/cache/incus-kde/installed
+  register: kpipewire_vulkan_previous_build
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check installed artifacts
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+  loop:
+    - /usr/local/ffmpeg-git/bin/ffmpeg
+    - /usr/local/lib64/libKPipeWireRecord.so.6
+  register: kpipewire_vulkan_artifacts
+
+- name: Compile and verify updated Vulkan libraries
+  when: kpipewire_vulkan_previous_build.stdout != kpipewire_vulkan_signature or not (kpipewire_vulkan_artifacts.results | map(attribute='stat.exists') | min)
+  block:
+    - name: Build FFmpeg and KPipeWire and verify KRdp linkage
+      ansible.builtin.script:
+        cmd: "build.sh {{ source_dir | quote }}"
+        executable: /bin/bash
+      vars:
+        source_dir: >-
+          {{ '/var/cache/incus-kde/local-' ~ kpipewire_vulkan_local_signature
+             if kpipewire_vulkan_local_dir
+             else '/var/cache/incus-kde/kpipewire/' ~ kpipewire_vulkan_subdir }}
+      when: not ansible_check_mode
+      changed_when: true
+
+    - name: Record verified build
+      ansible.builtin.copy:
+        content: "{{ kpipewire_vulkan_signature }}"
+        dest: /var/cache/incus-kde/installed
+        mode: '0600'

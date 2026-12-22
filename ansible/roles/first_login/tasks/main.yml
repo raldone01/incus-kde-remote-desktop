@@ -1,0 +1,34 @@
+- name: Install user-selected CLIs
+  ansible.builtin.command: bash "{{ playbook_dir }}/roles/bootstrap/files/install.sh" user
+  delegate_to: localhost
+  changed_when: true
+  when: desktop.dev_tools or desktop.antigravity
+
+- name: Initialize credentials and seed preferences only on first installation
+  block:
+    - name: Stage wallet initialization program
+      ansible.builtin.copy:
+        src: init_kwallet.py
+        dest: /root/incus-kde-wallet.py
+        mode: '0600'
+
+    - name: Seed desktop and start Plasma with the initial wallet
+      ansible.builtin.command:
+        argv: [bash, -c, "{{ lookup('file', 'login.sh') }}"]
+        stdin: "{{ lookup('file', lookup('env', 'TMP_USER_PASS_FILE'), rstrip=false) }}"
+        stdin_add_newline: false
+      environment:
+        USERNAME: "{{ desktop.user }}"
+        CONTAINER_NAME: "{{ inventory_hostname }}"
+        KWIN_OUTPUT_CONFIG_JSON: "{{ lookup('env', 'KWIN_OUTPUT_CONFIG_JSON') }}"
+        INSTALL_DEV_TOOLS: "{{ desktop.dev_tools | ternary('true', 'false') }}"
+        VAAPI_AMD: "{{ lookup('env', 'VAAPI_AMD') }}"
+        VAAPI_INTEL: "{{ lookup('env', 'VAAPI_INTEL') }}"
+        VAAPI_NVIDIA: "{{ lookup('env', 'VAAPI_NVIDIA') }}"
+      changed_when: true
+      no_log: true
+  always:
+    - name: Remove wallet initialization program
+      ansible.builtin.file:
+        path: /root/incus-kde-wallet.py
+        state: absent

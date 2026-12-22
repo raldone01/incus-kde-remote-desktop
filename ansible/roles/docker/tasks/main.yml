@@ -1,0 +1,12 @@
+- name: Ensure docker packages are installed
+  ansible.builtin.dnf5:
+    name: "{{ docker_packages }}"
+    state: present
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  when: desktop.docker
+  tags: packages
+
+- name: Start Docker on enrolled guests
+  ansible.builtin.import_tasks: service.yml
+  when: not initializing

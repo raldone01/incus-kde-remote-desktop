@@ -1,6 +1,22 @@
 # Test Suite
 
-Automated unit and Incus integration tests for [`setup-fedora-kde-rdp.sh`](../setup-fedora-kde-rdp.sh).
+Tests cover the Incus launcher, Ansible roles, dynamic inventory, manifest
+validation and onboarding. The unit suite runs without Incus or Ansible.
+Integration tests use the [controller prerequisites](../README.md#2-check-the-controller).
+
+To check the playbooks without a daemon, supply an inline test inventory
+and run only the parser from the repository root.
+
+```bash
+for play in create adopt site; do
+  ansible-playbook -i incus_desktops, --syntax-check "ansible/$play.yml"
+done
+```
+
+The ephemeral integration run checks the new manifest permissions and previews
+managed configuration before exercising desktop services. See the [migration
+acceptance check](../docs/ansible-migration.md#repeatable-acceptance-check) for
+legacy guest tests.
 
 Tests whose host prerequisites are missing (Incus daemon, NVIDIA GPU / `nvidia-container-cli`, host Vulkan / Vulkan Video, VA-API, FreeRDP 3 dev headers, etc.) are automatically skipped with an explicit reason.
 

@@ -1,0 +1,45 @@
+- name: Ensure development packages are installed
+  ansible.builtin.dnf5:
+    name: "{{ development_packages }}"
+    state: present
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  when: desktop.dev_tools
+  tags: packages
+
+- name: Expose development tools to login shells
+  ansible.builtin.template:
+    src: "{{ item | basename }}.j2"
+    dest: "{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - /etc/profile.d/ssh-agent.sh
+    - /etc/profile.d/cargo.sh
+    - /etc/profile.d/nvm.sh
+  when: desktop.dev_tools
+  tags: environment
+
+- name: Prepare graphical environment directory
+  ansible.builtin.file:
+    path: "{{ config_dir }}/environment.d"
+    state: directory
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0755'
+  when: desktop.dev_tools or desktop.cuda
+  tags: environment
+
+- name: Expose selected tools to Plasma
+  ansible.builtin.template:
+    src: "{{ item }}.conf.j2"
+    dest: "{{ config_dir }}/environment.d/{{ item }}.conf"
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0644'
+  loop: >-
+    {{ (['ssh-agent', 'cargo', 'nvm'] if desktop.dev_tools else [])
+       + (['cuda'] if desktop.cuda else []) }}
+  notify: Reload user units
+  tags: environment

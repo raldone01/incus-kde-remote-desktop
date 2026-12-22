@@ -1,0 +1,5 @@
+- name: Create a private manifest atomically without replacing an existing one
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('file', 'record.py') }}", "{{ desktop_manifest }}"]
+    stdin: "{{ desktop | desktop_validate | to_nice_json }}"
+  changed_when: true

@@ -1,0 +1,11 @@
+- name: Allow desktop power actions and software management in a lingering session
+  ansible.builtin.template:
+    src: "{{ item.src }}.j2"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {src: power, dest: /etc/polkit-1/rules.d/50-container-power.rules}
+    - {src: software, dest: /etc/polkit-1/rules.d/50-container-software.rules}
+  tags: policy

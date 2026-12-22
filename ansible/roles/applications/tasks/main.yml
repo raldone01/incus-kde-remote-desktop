@@ -1,0 +1,67 @@
+- name: Determine Chrome availability
+  ansible.builtin.command: uname -m
+  changed_when: false
+  check_mode: false
+  register: applications_architecture
+  when: desktop.browsers
+  tags: packages
+
+- name: Select supported browser packages
+  ansible.builtin.set_fact:
+    applications_chrome_enabled: "{{ initializing and desktop.browsers and applications_architecture.stdout == 'x86_64' }}"
+  tags: packages
+
+- name: Configure selected application repositories
+  ansible.builtin.include_tasks:
+    file: repository.yml
+    apply:
+      tags: packages
+  loop:
+    - name: code
+      file: vscode
+      description: Visual Studio Code
+      url: https://packages.microsoft.com/yumrepos/vscode
+      signing_key: https://packages.microsoft.com/keys/microsoft.asc
+      enabled: "{{ desktop.vscode }}"
+    - name: google-chrome
+      file: google-chrome
+      description: Google Chrome
+      url: https://dl.google.com/linux/chrome/rpm/stable/x86_64
+      signing_key: https://dl.google.com/linux/linux_signing_key.pub
+      enabled: "{{ applications_chrome_enabled }}"
+  loop_control:
+    loop_var: application
+    label: "{{ application.name }}"
+  when: initializing and application.enabled
+  tags: packages
+
+- name: Maintain selected third-party and hardware packages
+  ansible.builtin.dnf5:
+    name: "{{ selected_rpms }}"
+    state: present
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  vars:
+    selected_rpms: >-
+      {{ (['chromium', 'firefox'] if desktop.browsers else [])
+         + (['google-chrome-stable'] if applications_chrome_enabled else [])
+         + (['code'] if desktop.vscode else [])
+         + (['egl-gbm', 'egl-wayland', 'egl-wayland2'] if desktop.nvidia else [])
+         + (['cuda-toolkit', 'nvtop'] if desktop.cuda else []) }}
+  when: selected_rpms | length > 0
+  tags: packages
+
+- name: Check for Fedora Chromium preferences
+  ansible.builtin.stat:
+    path: /etc/chromium/master_preferences
+  register: applications_chromium_preferences
+  when: initializing and desktop.browsers
+  tags: packages
+
+- name: Seed Chromium defaults on new installations
+  ansible.builtin.copy:
+    src: master_preferences
+    dest: /etc/chromium/master_preferences
+    mode: '0644'
+  when: initializing and desktop.browsers and applications_chromium_preferences.stat.exists
+  tags: packages

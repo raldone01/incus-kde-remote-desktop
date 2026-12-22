@@ -2,10 +2,21 @@
 
 ## 1. Establish ownership
 
-Keep Bash for Incus lifecycle, device selection, networking, package repository
-bootstrap, source builds, identity, certificates, KWallet and initial desktop
-preferences. Move repeatable system configuration to Ansible. Share package
-lists and service templates between creation and updates. Never replay the
+The CLI delegates host-specific work to `lib/incus.sh`. This includes the
+existing flags, device detection, ACLs, limits, temporary RPM cache and proxies.
+Ansible owns the guest lifecycle through three entry points.
+
+- `create.yml` bootstraps Python, installs packages, creates the desktop user,
+  applies shared roles, runs first-login setup and finally records enrollment.
+  The bootstrap role still calls `lib/installers.sh` for specialized installers,
+  including CUDA repository detection, nvm and Antigravity.
+- `adopt.yml` collects evidence, previews by default and records settings on
+  explicit enrollment. It never runs the first-login role.
+- `site.yml` loads each manifest through the configuration role. Guest settings
+  stay under `desktop` after strict validation. Never use guest JSON as inventory
+  variables or extra vars. Roles own their tasks, package defaults and templates.
+
+Never replay the
 creation command on an existing guest. Do not remove software when an option
 is off. Treat package upgrades as a separate maintenance window.
 
@@ -44,7 +55,7 @@ Use an atomic create that refuses to replace an existing document.
 Run from the controller over Incus without SSH credentials. Target one running
 guest first. Apply packages, SSH and headless session fixes with tags. Reload
 changed units without killing an active session. Schedule logout or restart
-for changes requiring it. Roll out sequentially only to enrolled running
+for changes requiring it. Use `-e desktop_batch=1` for a sequential rollout to enrolled running
 containers. Report failures and skip stopped or unmanaged instances. Do not
 silently adopt new candidates. Keep snapshots under operator control.
 
@@ -71,7 +82,7 @@ infer a trusted installer URL from a guest.
 | browsers, vscode | Both Chromium and Firefox, or the code RPM | Restore Chromium/Firefox and Code using existing repositories |
 | cuda, nvidia | cuda-toolkit RPM and expanded nvidia.runtime respectively | Toolkit, nvtop, CUDA environment and selected EGL packages |
 | nonfree_ffmpeg | ffmpeg RPM | Select ffmpeg or ffmpeg-free. No forced swaps |
-| antigravity, kpipewire_vulkan | App executable and local KPipeWire library | Record only. Use the dedicated Antigravity updater. Source builds remain manual |
+| antigravity, kpipewire_vulkan | App executable and local KPipeWire library | Use the dedicated Antigravity updater. The vulkan tag maintains enabled source builds |
 | ssh | Repository policy | Replace 10-hardened.conf and reload on change. Ensure working keys before rollout |
 | krdp | Repository templates | Maintain session unit, KWin and portal drop-ins and krdpserverrc |
 | policy | Repository templates | Maintain the headless power and software polkit rules |
@@ -79,12 +90,37 @@ infer a trusted installer URL from a guest.
 
 The `packages` tag installs dependencies. Use the full run when enabling a
 feature because tags such as `docker` assume those packages already exist.
-New installations use Bash to bootstrap RPMs and Ansible for the same
-managed files and services as updates. Third-party repository setup, Chrome
+New installations share the Fedora, Docker, applications, development, SSH,
+KRdp, policy and Vulkan roles with updates. Third-party repository setup, Chrome
 installation, nvm installation, hardware workarounds, VA-API detection,
 network policy, timezone and Incus changes remain creation-time operations.
 Turning on a flag alone does not provision prerequisites such as CUDA
 repositories or GPU devices. A missing repository can fail the package task.
+
+## Vulkan source builds
+
+The `kpipewire_vulkan` role uses separate shallow Git checkouts inside
+`/var/cache/incus-kde`. The signature includes both revisions, the chosen
+subdirectory and the build script. A failed build never writes a new signature.
+Removing the cache forces a rebuild. Changing a branch on the remote can
+trigger a lengthy compile on the next run. Snapshot the guest first and
+restart Plasma afterwards to load the new libraries.
+
+Defaults are in `roles/kpipewire_vulkan/defaults/main.yml` under `ansible/`.
+For a custom build, supply trusted controller values on every invocation.
+Guest settings never select a Git URL or a host source path. For example,
+
+```bash
+ansible-playbook ansible/site.yml --limit work-4k --tags vulkan \
+  -e kpipewire_vulkan_local_dir=/home/alice/src/kpipewire
+```
+
+With a local source tree the role hashes a temporary archive excluding Git
+metadata and build directories. Git mode accepts `kpipewire_vulkan_repo`,
+`kpipewire_vulkan_version`, `kpipewire_vulkan_subdir`, `kpipewire_vulkan_ffmpeg_repo` and `kpipewire_vulkan_ffmpeg_version`.
+Check mode cannot install missing build tools, activate a new repository
+or verify compilation. Keep custom build guests out of an unqualified
+fleet run unless they should use the defaults.
 
 ## Repeatable acceptance check
 

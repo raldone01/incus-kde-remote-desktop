@@ -1,0 +1,59 @@
+- name: Package controller sources without Git or build directories
+  block:
+    - name: Allocate temporary archive
+      ansible.builtin.tempfile:
+        suffix: .tar
+      delegate_to: localhost
+      register: kpipewire_vulkan_archive
+      check_mode: false
+      changed_when: false
+
+    - name: Archive the selected source directory
+      ansible.builtin.command:
+        argv:
+          - tar
+          - --sort=name
+          - --exclude=.git
+          - --exclude=build
+          - "--exclude=build-*"
+          - -cf
+          - "{{ kpipewire_vulkan_archive.path }}"
+          - -C
+          - "{{ kpipewire_vulkan_local_dir }}"
+          - "."
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+
+    - name: Calculate local revision
+      ansible.builtin.stat:
+        path: "{{ kpipewire_vulkan_archive.path }}"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      register: kpipewire_vulkan_local_archive
+
+    - name: Select local revision
+      ansible.builtin.set_fact:
+        kpipewire_vulkan_local_signature: "{{ kpipewire_vulkan_local_archive.stat.checksum }}"
+
+    - name: Prepare a directory for this local revision
+      ansible.builtin.file:
+        path: "/var/cache/incus-kde/local-{{ kpipewire_vulkan_local_signature }}"
+        state: directory
+        mode: '0700'
+
+    - name: Extract a new local revision into its own directory
+      ansible.builtin.unarchive:
+        src: "{{ kpipewire_vulkan_archive.path }}"
+        dest: "/var/cache/incus-kde/local-{{ kpipewire_vulkan_local_signature }}"
+        creates: "/var/cache/incus-kde/local-{{ kpipewire_vulkan_local_signature }}/CMakeLists.txt"
+      when: not ansible_check_mode
+  always:
+    - name: Remove controller archive
+      ansible.builtin.file:
+        path: "{{ kpipewire_vulkan_archive.path }}"
+        state: absent
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      when: kpipewire_vulkan_archive.path is defined

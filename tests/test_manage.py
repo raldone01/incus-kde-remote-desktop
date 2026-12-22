@@ -1,23 +1,26 @@
+import contextlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ansible"))
+import inventory
 import manage
+from filter_plugins import desktop
 
 
 class MigrationTests(unittest.TestCase):
     def setUp(self):
-        self.obs = dict.fromkeys(manage.FLAGS, False)
+        self.obs = dict.fromkeys(desktop.FLAGS, False)
         self.obs["users"] = {"alice": {"width": 1920, "height": 1080, "scale": 1.25}}
 
     def test_inference_and_explicit_corrections(self):
         self.obs["password"] = "excluded"
-        cfg = manage.infer(self.obs, manage.settings(["docker=true", "width=2560"]))
+        cfg = desktop.infer(self.obs, manage.settings(["docker=true", "width=2560"]))
         self.assertTrue(cfg["docker"])
         self.assertEqual(cfg["width"], 2560)
         self.assertEqual(cfg["scale"], 1.25)
@@ -27,11 +30,11 @@ class MigrationTests(unittest.TestCase):
         self.obs["users"]["bob"] = {}
         for override in ({}, {"user": "unknown"}, {"user": "bob"}):
             with self.assertRaises(ValueError):
-                manage.infer(self.obs, override)
-        self.assertEqual(manage.infer(self.obs, {"user": "alice"})["user"], "alice")
+                desktop.infer(self.obs, override)
+        self.assertEqual(desktop.infer(self.obs, {"user": "alice"})["user"], "alice")
 
     def test_untrusted_manifest(self):
-        cfg = manage.infer(self.obs, {})
+        cfg = desktop.infer(self.obs, {})
         for key, bad in (
             ("schema", 2),
             ("user", "../root"),
@@ -42,12 +45,19 @@ class MigrationTests(unittest.TestCase):
             ("ansible_connection", "local"),
         ):
             with self.subTest(key=key), self.assertRaises(ValueError):
-                manage.validate({**cfg, key: bad})
+                desktop.validate({**cfg, key: bad})
 
     def test_atomic_enrollment(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "manifest"
-            cmd = [sys.executable, "-c", manage.WRITE, str(path)]
+            cmd = [
+                sys.executable,
+                "-c",
+                (
+                    Path(manage.__file__).parent / "roles/enrollment/files/record.py"
+                ).read_text(),
+                str(path),
+            ]
             subprocess.run(cmd, input=b"one", check=True)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotEqual(
@@ -58,28 +68,55 @@ class MigrationTests(unittest.TestCase):
             )
             self.assertEqual(path.read_bytes(), b"one")
 
-    @patch.object(manage, "play")
-    @patch.object(manage, "guest")
-    @patch.object(manage, "incus")
-    def test_fleet(self, incus, guest, play):
-        incus.return_value = json.dumps(
-            [
-                {"name": name, "type": kind, "status": status}
-                for name, kind, status in (
-                    ("off", "container", "Stopped"),
-                    ("vm", "virtual-machine", "Running"),
-                    ("legacy", "container", "Running"),
-                    ("managed", "container", "Running"),
-                )
+    def test_typed_ansible_values(self):
+        class TaggedInt(int):
+            pass
+
+        cfg = desktop.infer(self.obs, {})
+        cfg["schema"] = TaggedInt(1)
+        cfg["width"] = TaggedInt(1920)
+        self.assertEqual(desktop.validate(cfg), cfg)
+        with self.assertRaises(ValueError):
+            desktop.validate({**cfg, "schema": True})
+
+    def test_reject_broad_or_empty_limit(self):
+        for name in ("", "all", "incus_desktops", "*", "desk,other", "desk:other"):
+            with (
+                self.subTest(name=name),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                manage.command(["--update", name])
+
+    def test_inventory(self):
+        items = [
+            {
+                "name": n,
+                "type": t,
+                "status": state,
+                "expanded_config": {},
+                "expanded_devices": {},
+            }
+            for n, t, state in [
+                ("off", "container", "Stopped"),
+                ("vm", "virtual-machine", "Running"),
+                ("desk", "container", "Running"),
             ]
+        ]
+        group = inventory.inventory(items, "lab", "dev")["incus_desktops"]
+        self.assertEqual(group["hosts"], ["desk"])
+        self.assertEqual(group["vars"]["ansible_incus_project"], "dev")
+        self.assertEqual(group["vars"]["ansible_incus_remote"], "lab")
+
+    def test_cli_scope(self):
+        fleet = manage.command(["--update-all", "--check"])
+        self.assertNotIn("--limit", fleet)
+        self.assertIn("--check", fleet)
+        self.assertIn("--limit", manage.command(["--update", "desk"]))
+        self.assertFalse(
+            json.loads(manage.command(["--inspect", "desk"])[-1])["enroll"]
         )
-        guest.side_effect = ["absent", json.dumps(manage.infer(self.obs, {}))]
-        with patch.object(sys, "argv", ["manage", "--update-all", "--check"]):
-            self.assertEqual(manage.main(), 0)
-        self.assertEqual(guest.call_count, 2)
-        play.assert_called_once()
-        self.assertEqual(play.call_args.args[0], "managed")
-        self.assertTrue(play.call_args.args[2].check)
+        self.assertTrue(json.loads(manage.command(["--adopt", "desk"])[-1])["enroll"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,74 @@
+- name: Provision a newly initialized Incus guest
+  hosts: incus_desktops
+  gather_facts: false
+  vars:
+    initializing: true
+    download_retries: "{{ lookup('env', 'DOWNLOAD_RETRIES') | int }}"
+    download_delay: "{{ lookup('env', 'DOWNLOAD_RETRY_DELAY') | int }}"
+  pre_tasks:
+    - name: Restrict creation to the new instance from the Incus launcher
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == lookup('env', 'CONTAINER_NAME')
+          - ansible_limit | default('') == inventory_hostname
+          - not ansible_check_mode
+          - lookup('env', 'TMP_USER_PASS_FILE') | length > 0
+
+    - name: Refuse to initialize an existing desktop
+      ansible.builtin.raw: test ! -e /etc/incus-kde.json && ! id -u {{ lookup('env', 'USERNAME') | quote }}
+      changed_when: false
+
+    - name: Bootstrap Python and DNF5 bindings on a minimal Fedora image
+      ansible.builtin.raw: python3 -c 'import libdnf5' || dnf -y install python3 python3-libdnf5
+      register: python_bootstrap
+      changed_when: python_bootstrap.stdout | length > 0
+      retries: "{{ download_retries }}"
+      delay: "{{ download_delay }}"
+
+    - name: Resolve effective guest settings
+      ansible.builtin.set_fact:
+        desktop:
+          schema: 1
+          user: "{{ lookup('env', 'USERNAME') }}"
+          width: "{{ lookup('env', 'WIDTH') | int }}"
+          height: "{{ lookup('env', 'HEIGHT') | int }}"
+          scale: "{{ lookup('env', 'SCALE') | float }}"
+          docker: "{{ lookup('env', 'INSTALL_DOCKER') | bool }}"
+          dev_tools: "{{ lookup('env', 'INSTALL_DEV_TOOLS') | bool }}"
+          vscode: "{{ lookup('env', 'INSTALL_VSCODE') | bool }}"
+          cuda: "{{ lookup('env', 'INSTALL_CUDA') | bool }}"
+          browsers: "{{ lookup('env', 'INSTALL_BROWSERS') | bool }}"
+          nonfree_ffmpeg: "{{ lookup('env', 'INSTALL_NONFREE_FFMPEG') | bool }}"
+          antigravity: "{{ lookup('env', 'INSTALL_ANTIGRAVITY') | bool }}"
+          nvidia: "{{ lookup('env', 'NVIDIA_ENABLED') | bool }}"
+          kpipewire_vulkan: "{{ lookup('env', 'WORKAROUND_KPIPEWIRE_VULKAN') | bool }}"
+
+    - name: Validate resolved settings before installing packages
+      ansible.builtin.set_fact:
+        desktop: "{{ desktop | desktop_validate }}"
+
+  roles:
+    - fedora
+    - docker
+    - bootstrap
+    - applications
+    - development
+    - ssh
+    - krdp
+    - policy
+    - role: kpipewire_vulkan
+      when: desktop.kpipewire_vulkan
+  tasks:
+    - name: Start Docker after hardware runtime setup
+      ansible.builtin.import_role:
+        name: docker
+        tasks_from: service
+
+    - name: Start desktop after applying managed configuration
+      ansible.builtin.import_role:
+        name: first_login
+
+    - name: Enroll the completed installation
+      ansible.builtin.import_role:
+        name: enrollment
+        tasks_from: record

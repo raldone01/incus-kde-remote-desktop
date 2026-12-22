@@ -1,2 +1,3 @@
 # Local opt-in Fedora RPM / DNF cache (--rpm-cache)
 .rpm-cache/
+__pycache__/

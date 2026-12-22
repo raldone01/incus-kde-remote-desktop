@@ -1,0 +1,17 @@
+- name: Import the application RPM signing key
+  ansible.builtin.rpm_key:
+    key: "{{ application.signing_key }}"
+    state: present
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+
+- name: Maintain application repository
+  ansible.builtin.yum_repository:
+    name: "{{ application.name }}"
+    file: "{{ application.file }}"
+    description: "{{ application.description }}"
+    baseurl: "{{ application.url }}"
+    gpgkey: "{{ application.signing_key }}"
+    gpgcheck: true
+    enabled: true
+    state: present
