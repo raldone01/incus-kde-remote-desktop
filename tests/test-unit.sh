@@ -581,6 +581,7 @@ assert_contains "install_nonfree_ffmpeg function present" "$SCRIPT_TEXT" "instal
 assert_contains "install_nonfree_ffmpeg swaps ffmpeg-free for ffmpeg" "$SCRIPT_TEXT" "dnf swap -y ffmpeg-free ffmpeg --allowerasing"
 assert_contains "install_nonfree_ffmpeg installs x264, x265, fdk-aac" "$SCRIPT_TEXT" "fdk-aac"
 assert_package "htop package included in dev tools" dev "htop"
+assert_package "netstat comes from the Fedora net-tools RPM" dev "net-tools"
 assert_package "nodejs package included in dev tools" dev "nodejs"
 assert_package "nodejs-npm package included in dev tools" dev "nodejs-npm"
 assert_contains "install_nvm function present" "$SCRIPT_TEXT" "install_nvm()"

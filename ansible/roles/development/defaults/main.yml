@@ -3,7 +3,7 @@ development_packages:
   - git
   - fastfetch
   - htop
-  - netstat
+  - net-tools
   - nodejs
   - nodejs-npm
   - uv
