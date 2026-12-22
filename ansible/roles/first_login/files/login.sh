@@ -142,7 +142,6 @@ chmod 644 /etc/firefox/policies/policies.json
 printf '%s\n' "$KWIN_OUTPUT_CONFIG_JSON" >"/home/${USERNAME}/.config/kwinoutputconfig.json"
 
 chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.local"
-loginctl enable-linger "$USERNAME"
 
 # Wait for the lingering user manager to become active
 for _ in $(seq 1 20); do
@@ -154,10 +153,6 @@ for _ in $(seq 1 20); do
 done
 
 systemctl --user -M "${USERNAME}@" daemon-reload
-if [[ "$INSTALL_DEV_TOOLS" == true ]]; then
-  systemctl --user -M "${USERNAME}@" enable --now ssh-agent.socket
-fi
-
 # Initialize KDE Wallet (kdewallet) with the user's account password before starting
 # Plasma so KWallet skips the first-use wizard and matches the user's Linux/RDP password.
 USER_UID="$(id -u "$USERNAME")"

@@ -556,6 +556,9 @@ assert_not_contains "no legacy start-krdp.sh wrapper reference" "$SCRIPT_TEXT" "
 assert_not_contains "no legacy RDP_PASSWORD variable" "$SCRIPT_TEXT" "RDP_PASSWORD"
 assert_contains "KRdp PAM SystemUserEnabled=true configured" "$SCRIPT_TEXT" "SystemUserEnabled=true"
 assert_contains "KRdp systemd drop-in sets NoNewPrivileges=false" "$SCRIPT_TEXT" "NoNewPrivileges=false"
+assert_contains "ssh-agent uses lazy socket activation" "$SCRIPT_TEXT" 'enable, --now, ssh-agent.socket'
+assert_not_contains "ssh-agent service is not forced on at boot" "$SCRIPT_TEXT" 'enable, --now, ssh-agent.service'
+assert_contains "SSH client automatically adds keys to the agent" "$SCRIPT_TEXT" 'AddKeysToAgent yes'
 assert_contains "sshd hardening drop-in uses 10- prefix" "$SCRIPT_TEXT" "/etc/ssh/sshd_config.d/10-hardened.conf"
 assert_contains "sshd disallows root login" "$SCRIPT_TEXT" "PermitRootLogin no"
 assert_contains "sshd disables password auth" "$SCRIPT_TEXT" "PasswordAuthentication no"

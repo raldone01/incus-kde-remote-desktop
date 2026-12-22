@@ -23,13 +23,6 @@
   notify: Reload user units
   tags: krdp
 
-- name: Keep the user manager available at boot
-  ansible.builtin.command:
-    argv: [loginctl, enable-linger, "{{ desktop.user }}"]
-    creates: "/var/lib/systemd/linger/{{ desktop.user }}"
-  when: not initializing
-  tags: krdp
-
 - name: Restore disabled headless services without restarting the current session
   ansible.builtin.command:
     argv: [systemctl, --user, -M, "{{ desktop.user }}@", enable, "{{ item.unit }}"]

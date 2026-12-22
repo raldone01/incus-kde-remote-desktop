@@ -48,9 +48,9 @@ Internal architecture, verification commands, service management, and maintenanc
   - Configured before first boot with `security.nesting=true`, `security.syscalls.intercept.mknod=true`, and `security.syscalls.intercept.setxattr=true`.
   - Installs Fedora's `moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`, `containerd`, `fuse-overlayfs`, and `iptables-nft`, running an independent `dockerd` inside the container.
   - When NVIDIA GPU passthrough (`NVIDIA_ENABLED=true`) or CUDA (`INSTALL_CUDA=true`) is enabled alongside Docker, installs `nvidia-container-toolkit`, runs `nvidia-ctk runtime configure --runtime=docker`, and sets `no-cgroups = true` in `/etc/nvidia-container-runtime/config.toml` for unprivileged nesting.
+- **SSH agent** is independent of development tools. The `ssh_agent` role installs OpenSSH clients, enables and starts the user socket, and sets `SSH_AUTH_SOCK` through environment.d and profile.d. Fedora starts the agent on the first connection. The guest client drop-in `90-incus-kde-agent.conf` sets `AddKeysToAgent yes` for all hosts.
 - **Dev & Build Tools (`INSTALL_DEV_TOOLS=true`, opt-out via `--no-dev-tools`):**
-  - Installs `openssh-clients`, `git`, `fastfetch`, `htop`, `uv`, `conda`, `mamba` (`mamba`/`micromamba`), Fedora's Rust toolchain (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `gcc-c++`, `clang`, `lld`, `make`, `cmake`, `ninja-build`, `meson`, `autoconf`, `automake`, `libtool`, `pkgconf-pkg-config`, `binutils`, `glibc-devel`, `bison`, `flex`, `gdb`, `strace`, `patch`, `diffutils`, `file`, `gettext`, `openssl-devel`).
-  - Enables and starts the user `ssh-agent.socket` unit (`%t/ssh-agent.socket`), exporting `SSH_AUTH_SOCK` via `~/.config/environment.d/ssh-agent.conf` (for Plasma/graphical apps) and `/etc/profile.d/ssh-agent.sh` (for non-graphical login shells).
+  - Installs `git`, `fastfetch`, `htop`, `uv`, `conda`, `mamba` (`mamba`/`micromamba`), Fedora's Rust toolchain (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`), and standard C/C++ build tools (`gcc`, `gcc-c++`, `clang`, `lld`, `make`, `cmake`, `ninja-build`, `meson`, `autoconf`, `automake`, `libtool`, `pkgconf-pkg-config`, `binutils`, `glibc-devel`, `bison`, `flex`, `gdb`, `strace`, `patch`, `diffutils`, `file`, `gettext`, `openssl-devel`).
   - Adds `~/.cargo/bin` to `PATH` via `~/.config/environment.d/cargo.conf` and `/etc/profile.d/cargo.sh`.
 - **Visual Studio Code (`INSTALL_VSCODE=true`, opt-out via `--no-vscode`):**
   - Imports Microsoft's RPM signing key, configures `/etc/yum.repos.d/vscode.repo`, and installs the `code` package.
@@ -106,7 +106,7 @@ incus exec <container> -- sshd -T | grep -iE '^(port|permitrootlogin|pubkeyauthe
 incus exec <container> -- systemctl is-enabled sshd.service
 incus exec <container> -- ss -tlnp | grep -E ':(22|3389)\b'
 
-# Check dev tools & ssh-agent (when --no-dev-tools is not passed)
+# Check the SSH agent, including with --no-dev-tools
 incus exec <container> -- su - <username> -c 'echo "$SSH_AUTH_SOCK" && ssh-add -l || true'
 incus exec <container> -- su - <username> -c 'git --version && rustc --version && cargo --version && gcc --version | head -n 1 && fastfetch'
 ```

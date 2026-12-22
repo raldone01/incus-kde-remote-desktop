@@ -83,6 +83,7 @@ infer a trusted installer URL from a guest.
 | cuda, nvidia | cuda-toolkit RPM and expanded nvidia.runtime respectively | Toolkit, nvtop, CUDA environment and selected EGL packages |
 | nonfree_ffmpeg | ffmpeg RPM | Select ffmpeg or ffmpeg-free. No forced swaps |
 | antigravity, kpipewire_vulkan | App executable and local KPipeWire library | Use the dedicated Antigravity updater. The vulkan tag maintains enabled source builds |
+| ssh_agent | Default on every desktop | Enable the user socket, register the shell and Plasma environment and default to AddKeysToAgent yes |
 | ssh | Repository policy | Replace 10-hardened.conf and reload on change. Ensure working keys before rollout |
 | krdp | Repository templates | Maintain session unit, KWin and portal drop-ins and krdpserverrc |
 | policy | Repository templates | Maintain the headless power and software polkit rules |

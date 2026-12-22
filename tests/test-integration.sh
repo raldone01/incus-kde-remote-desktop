@@ -641,8 +641,23 @@ fi
 # ---------------------------------------------------------------------------
 section "Dev Tools, uv, conda/mamba, ssh-agent & VS Code"
 
+if [[ "$SKIP_SSH" != true ]]; then
+  assert_succeeds "ssh-agent.socket is enabled" \
+    ct_exec systemctl --user -M "${TARGET_USER}@" is-enabled ssh-agent.socket
+  assert_succeeds "ssh-agent.socket is listening" \
+    ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
+  # shellcheck disable=SC2016
+  assert_succeeds "SSH_AUTH_SOCK is exported in login shells" \
+    ct_user_exec '[[ -S "${SSH_AUTH_SOCK:-}" ]]'
+  # shellcheck disable=SC2016
+  assert_succeeds "profile preserves a forwarded agent" \
+    ct_user_exec 'export SSH_AUTH_SOCK=/tmp/forwarded-agent; source /etc/profile.d/ssh-agent.sh; [[ "$SSH_AUTH_SOCK" == /tmp/forwarded-agent ]]'
+  assert_succeeds "SSH adds used keys to the agent by default" \
+    ct_user_exec 'ssh -G -T example.invalid | grep -Ex "addkeystoagent (yes|true)"'
+fi
+
 if [[ "$SKIP_DEV_TOOLS" == true ]]; then
-  skip "dev tools & ssh-agent checks" "skipped by flag (--skip-dev-tools)"
+  skip "dev tools checks" "skipped by flag (--skip-dev-tools)"
 elif ct_exec rpm -q git fastfetch htop rust cargo uv conda mamba >/dev/null 2>&1; then
   assert_succeeds "git, fastfetch, htop, uv, conda, mamba, rust, node, npm, and C/C++ build tools installed" \
     ct_user_exec 'command -v git fastfetch htop uv conda mamba micromamba rustc cargo clippy-driver rustfmt node npm npx gcc g++ clang make cmake ninja meson >/dev/null'
@@ -661,13 +676,8 @@ elif ct_exec rpm -q git fastfetch htop rust cargo uv conda mamba >/dev/null 2>&1
     ct_user_exec '[[ -d "$HOME/.cargo/bin" && ":$PATH:" == *":$HOME/.cargo/bin:"* ]]'
   assert_succeeds "nvm and cargo environment.d configs exist for Plasma graphical sessions" \
     ct_exec test -f "/home/${TARGET_USER}/.config/environment.d/cargo.conf" -a -f "/home/${TARGET_USER}/.config/environment.d/nvm.conf" -a -d "/home/${TARGET_USER}/.nvm/current-bin"
-  assert_succeeds "ssh-agent.socket is active" \
-    ct_exec systemctl --user -M "${TARGET_USER}@" is-active ssh-agent.socket
-  # shellcheck disable=SC2016
-  assert_succeeds "SSH_AUTH_SOCK is exported in login shell" \
-    ct_user_exec '[[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]'
 else
-  skip "dev tools & ssh-agent checks" "dev tools not installed in container (--no-dev-tools)"
+  skip "dev tools checks" "dev tools not installed in container (--no-dev-tools)"
 fi
 
 if [[ "$SKIP_VSCODE" == true ]]; then

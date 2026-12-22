@@ -1,0 +1,6 @@
+- name: Reload agent settings in the desktop user's manager
+  ansible.builtin.command:
+    argv: [systemctl, --user, -M, "{{ desktop.user }}@", daemon-reload]
+  retries: 10
+  delay: 1
+  changed_when: true

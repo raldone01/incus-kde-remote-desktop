@@ -115,7 +115,8 @@ incus delete -f fedora-kde-rdp
 - **Isolated Docker inside the container** (`moby-engine`, `docker-cli`, `docker-compose`, `docker-buildx`), completely separate from the host
 - **Hardware Vulkan, VA-API & GPU passthrough** (`--gpu`, `--vaapi`) supporting Virtio-GPU Venus, AMD (`mesa-va-drivers-freeworld`), Intel (`intel-media-driver`), and specific NVIDIA GPUs (`nvidia:<index|pci|uuid>`, plus `libva-nvidia-driver`) for KRdp hardware encoding where supported
 - **CUDA toolkit, `nvtop` & nested Docker GPU runtime** installed cleanly without conflicting host driver packages
-- **Dev & build toolchain** (`--no-dev-tools` to opt out): `openssh-clients` with systemd user `ssh-agent.socket` (`SSH_AUTH_SOCK` wired for Plasma and login shells), `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`, with `~/.cargo/bin` on `PATH`), Node.js, `npm`, and `nvm` (default LTS Node via `nvm` + system `nodejs`/`nodejs-npm`, with global `npm` binaries on `PATH` in shells and Plasma sessions), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
+- **SSH agent** is available even with `--no-dev-tools`. Fedora starts it on demand through `ssh-agent.socket`. Plasma and Bash use the user socket and preserve forwarded agents. The guest SSH client defaults to `AddKeysToAgent yes` for all hosts. Override it per host in `~/.ssh/config`.
+- **Dev & build toolchain** (`--no-dev-tools` to opt out): `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust (`rust`, `cargo`, `clippy`, `rustfmt`, `rust-analyzer`, `rust-src`, with `~/.cargo/bin` on `PATH`), Node.js, `npm`, and `nvm` (default LTS Node via `nvm` + system `nodejs`/`nodejs-npm`, with global `npm` binaries on `PATH` in shells and Plasma sessions), and standard C/C++ build tools (`gcc`, `g++`, `clang`, `lld`, `make`, `cmake`, `ninja`, `meson`, autotools, `pkg-config`, `gdb`, `strace`, `openssl-devel`)
 - **Visual Studio Code** (`--no-vscode` to opt out): installed from Microsoft's official Fedora RPM repository
 - **Google Antigravity** (`--antigravity` opt-in): installs the official Linux Antigravity App (`/opt/antigravity`, `/usr/local/bin/antigravity`, extracted app icon, and desktop launcher) plus the Antigravity CLI (`agy`) for the container user
 - **Web browsers** (`--browsers` opt-in): installs Chromium, Firefox, and Google Chrome (`google-chrome-stable` on `x86_64`)
@@ -173,7 +174,7 @@ incus exec fedora-kde-rdp -- dnf upgrade --refresh -y code
 | `--no-vaapi` | — | — | Alias for `--vaapi none` |
 | `--docker` / `--no-docker` | `INSTALL_DOCKER=true\|false` | `true` | Install / skip isolated Docker inside the container |
 | `--cuda` / `--no-cuda` | `INSTALL_CUDA=auto\|true\|false` | `auto` | Install / skip NVIDIA support tools (`cuda-toolkit`, `nvtop`, and `nvidia-container-toolkit` when Docker is enabled); `auto` enables when an NVIDIA GPU is passed through |
-| `--dev-tools` / `--no-dev-tools` | `INSTALL_DEV_TOOLS=true\|false` | `true` | Install / skip dev & build tools (`ssh-agent`, `git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, Node.js/`npm`/`nvm`, and standard C/C++ build tools) |
+| `--dev-tools` / `--no-dev-tools` | `INSTALL_DEV_TOOLS=true\|false` | `true` | Install / skip dev & build tools (`git`, `fastfetch`, `htop`, `uv`, `conda`/`mamba`, Rust, Node.js/`npm`/`nvm`, and standard C/C++ build tools) |
 | `--vscode` / `--no-vscode` | `INSTALL_VSCODE=true\|false` | `true` | Install / skip Visual Studio Code inside the container |
 | `--antigravity` / `--no-antigravity` | `INSTALL_ANTIGRAVITY=true\|false` | `false` | Opt-in install / skip of Google Antigravity App (`/opt/antigravity` + desktop launcher) and Antigravity CLI (`agy`) |
 | `--browsers` / `--no-browsers` | `INSTALL_BROWSERS=true\|false` | `false` | Opt-in install / skip of Chromium, Firefox, and Google Chrome (`google-chrome-stable` on `x86_64`) |
@@ -250,6 +251,7 @@ leave the user's live scale and KWin output preferences alone.
 incus snapshot create work-4k before-ansible
 ./setup-fedora-kde-rdp.sh --update work-4k
 ./setup-fedora-kde-rdp.sh --update work-4k --tags krdp,policy
+./setup-fedora-kde-rdp.sh --update work-4k --tags ssh_agent
 ./setup-fedora-kde-rdp.sh --update-all --check --diff
 ./setup-fedora-kde-rdp.sh --update-all
 # Separately upgrade all installed RPMs from configured repositories

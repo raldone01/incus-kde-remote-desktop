@@ -83,7 +83,7 @@ Maintenance (run separately):
   $0 --inspect NAME [--set KEY=VALUE]   Preview legacy guest settings
   $0 --adopt NAME [--set KEY=VALUE]     Record settings without applying changes
   $0 --update NAME | --update-all       Apply Ansible [--check] [--diff] [--tags TAGS]
-  Tags: packages, ssh, krdp, policy, environment, docker, vulkan
+  Tags: packages, ssh, ssh_agent, krdp, policy, environment, docker, vulkan
         upgrade (explicit only, upgrades all installed RPMs)
   $0 --update-antigravity CONTAINER [USERNAME]   Refresh the app and CLI in a running container
 
@@ -126,7 +126,7 @@ Options:
                                   nvidia-container-toolkit when Docker is enabled; default: auto —
                                   enabled when an NVIDIA GPU is passed through)
       --dev-tools / --no-dev-tools
-                                  Install / skip dev & build tools (ssh-agent, git, fastfetch, htop,
+                                  Install / skip dev & build tools (git, fastfetch, htop,
                                   Rust, Node.js/npm/nvm, uv, conda/mamba, C/C++ build tools;
                                   default: --dev-tools)
       --vscode / --no-vscode      Install / skip Visual Studio Code inside the container (default: --vscode)
@@ -1998,7 +1998,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   VA-API         : ${VAAPI_SUMMARY}
   Docker         : ${INSTALL_DOCKER} (isolated daemon inside container)
   CUDA toolkit   : ${INSTALL_CUDA}
-  Dev tools      : ${INSTALL_DEV_TOOLS} (ssh-agent, git, fastfetch, htop, Rust, Node.js/npm/nvm, uv, conda/mamba, C/C++ build tools)
+  Dev tools      : ${INSTALL_DEV_TOOLS} (git, fastfetch, htop, Rust, Node.js/npm/nvm, uv, conda/mamba, C/C++ build tools)
   VS Code        : ${INSTALL_VSCODE}
   Antigravity    : ${INSTALL_ANTIGRAVITY}
   Browsers       : ${INSTALL_BROWSERS} (Chromium, Firefox, Google Chrome on x86_64)

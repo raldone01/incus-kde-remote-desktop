@@ -9,6 +9,7 @@
     - fedora
     - docker
     - applications
+    - {role: ssh_agent, tags: [ssh_agent, ssh, environment]}
     - development
     - ssh
     - krdp

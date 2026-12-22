@@ -1,0 +1,65 @@
+- name: Install the OpenSSH client and user agent units
+  ansible.builtin.dnf5:
+    name: openssh-clients
+    state: present
+  tags: packages
+
+- name: Add keys used by the SSH client to the running agent
+  ansible.builtin.copy:
+    content: |
+      Host *
+        AddKeysToAgent yes
+    dest: /etc/ssh/ssh_config.d/90-incus-kde-agent.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/bin/ssh -G -F %s localhost
+
+- name: Register the agent for login and interactive shells
+  ansible.builtin.copy:
+    src: ssh-agent.sh
+    dest: /etc/profile.d/ssh-agent.sh
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Prepare desktop user agent configuration
+  ansible.builtin.file:
+    path: "{{ config_dir }}/environment.d"
+    state: directory
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0755'
+
+- name: Register the user socket for Plasma and systemd services
+  ansible.builtin.copy:
+    src: ssh-agent.conf
+    dest: "{{ config_dir }}/environment.d/ssh-agent.conf"
+    owner: "{{ desktop.user }}"
+    group: "{{ desktop.user }}"
+    mode: '0644'
+  notify: Reload agent settings in the desktop user's manager
+
+- name: Keep the user manager available at boot
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ desktop.user }}"]
+    creates: "/var/lib/systemd/linger/{{ desktop.user }}"
+  tags: krdp
+
+- name: Read the socket state from the desktop user's manager
+  ansible.builtin.command:
+    argv: [systemctl, --user, -M, "{{ desktop.user }}@", show, ssh-agent.socket, -p, ActiveState, -p, UnitFileState]
+  register: ssh_agent_status
+  retries: 10
+  delay: 1
+  check_mode: false
+  changed_when: false
+  failed_when: ssh_agent_status.rc != 0 and not ansible_check_mode
+
+- name: Enable socket activation for the desktop user's SSH agent
+  ansible.builtin.command:
+    argv: [systemctl, --user, -M, "{{ desktop.user }}@", enable, --now, ssh-agent.socket]
+  when: >-
+    'UnitFileState=enabled' not in ssh_agent_status.stdout_lines or
+    'ActiveState=active' not in ssh_agent_status.stdout_lines
+  changed_when: true
