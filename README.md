@@ -254,9 +254,19 @@ incus snapshot create work-4k before-ansible
 ./setup-fedora-kde-rdp.sh --update work-4k --tags ssh_agent
 ./setup-fedora-kde-rdp.sh --update-all --check --diff
 ./setup-fedora-kde-rdp.sh --update-all
-# Separately upgrade all installed RPMs from configured repositories
+# Preview and apply only RPM upgrades
+./setup-fedora-kde-rdp.sh --update work-4k --tags upgrade --check --diff
 ./setup-fedora-kde-rdp.sh --update work-4k --tags upgrade
+# Combine normal maintenance with RPM upgrades
+./setup-fedora-kde-rdp.sh --update work-4k --tags all,upgrade
 ```
+
+The `upgrade` role is opt-in for both `--update` and `--update-all`. It refreshes
+DNF metadata and upgrades installed RPMs from all enabled repositories,
+including third-party repositories. It stays on the current Fedora release
+and does not reboot the guest. The `packages` tag only restores dependencies.
+The development role accepts RPMs providing system Node.js and npm, including
+versioned Fedora packages such as Node.js 26.
 
 The default run also checks Git revisions for guests with
 `kpipewire_vulkan: true`. The first run after migration builds once to establish

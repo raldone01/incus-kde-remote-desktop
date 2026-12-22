@@ -24,8 +24,8 @@ if [[ "$SKIP_DEV_TOOLS" == true ]]; then
 elif requested dev_tools ct_exec rpm -q git fastfetch htop rust cargo uv conda mamba; then
   assert_succeeds "git, fastfetch, htop, uv, conda, mamba, rust, node, npm, and C/C++ build tools installed" \
     ct_user_exec 'command -v git fastfetch htop uv conda mamba micromamba rustc cargo clippy-driver rustfmt node npm npx gcc g++ clang make cmake ninja meson >/dev/null'
-  assert_succeeds "nodejs and nodejs-npm system packages are installed" \
-    ct_exec rpm -q nodejs nodejs-npm
+  assert_succeeds "system Node.js and npm executables are RPM-managed" \
+    ct_exec rpm -q --whatprovides /usr/bin/node /usr/bin/npm
   assert_succeeds "nvm is loaded in user login shell" \
     ct_user_exec 'type nvm >/dev/null 2>&1 && nvm --version >/dev/null'
   # shellcheck disable=SC2016

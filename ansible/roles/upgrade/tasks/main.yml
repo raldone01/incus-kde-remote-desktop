@@ -1,0 +1,7 @@
+- name: Upgrade installed RPMs on request
+  ansible.builtin.dnf5:
+    name: '*'
+    state: latest
+    update_cache: true
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"

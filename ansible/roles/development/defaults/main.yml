@@ -3,8 +3,9 @@ development_packages:
   - fastfetch
   - htop
   - net-tools
-  - nodejs
-  - nodejs-npm
+  # Accept Fedora’s versioned Node.js providers without replacing them.
+  - /usr/bin/node
+  - /usr/bin/npm
   - uv
   - conda
   - mamba

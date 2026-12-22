@@ -87,7 +87,7 @@ infer a trusted installer URL from a guest.
 | ssh | Repository policy | Replace 10-hardened.conf and reload on change. Ensure working keys before rollout |
 | krdp | Repository templates | Maintain session unit, KWin and portal drop-ins and krdpserverrc |
 | policy | Repository templates | Maintain the headless power and software polkit rules |
-| upgrade | Explicit tag only | Upgrade installed RPMs, including third-party RPMs with configured repositories |
+| upgrade | Opt-in role | Use `--tags upgrade` for RPM upgrades alone or `--tags all,upgrade` to include normal maintenance. All enabled repositories participate |
 
 The `packages` tag installs dependencies. Use the full run when enabling a
 feature because tags such as `docker` assume those packages already exist.

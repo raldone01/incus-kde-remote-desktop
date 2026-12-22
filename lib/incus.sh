@@ -84,7 +84,7 @@ Maintenance (run separately):
   $0 --adopt NAME [--set KEY=VALUE]     Record settings without applying changes
   $0 --update NAME | --update-all       Apply Ansible [--check] [--diff] [--tags TAGS]
   Tags: packages, ssh, ssh_agent, krdp, policy, environment, docker, vulkan
-        upgrade (explicit only, upgrades all installed RPMs)
+        upgrade (RPM upgrades only), all,upgrade (maintenance plus upgrades)
   $0 --update-antigravity CONTAINER [USERNAME]   Refresh the app and CLI in a running container
 
 Options:

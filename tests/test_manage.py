@@ -108,6 +108,14 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(group["vars"]["ansible_incus_project"], "dev")
         self.assertEqual(group["vars"]["ansible_incus_remote"], "lab")
 
+    def test_opt_in_rpm_upgrades(self):
+        for scope in (["--update", "desk"], ["--update-all"]):
+            self.assertNotIn("--tags", manage.command(scope))
+            for tags in ("upgrade", "all,upgrade"):
+                cmd = manage.command([*scope, "--check", "--tags", tags])
+                self.assertEqual(cmd[-2:], ["--tags", tags])
+                self.assertIn("--check", cmd)
+
     def test_cli_scope(self):
         fleet = manage.command(["--update-all", "--check"])
         self.assertNotIn("--limit", fleet)

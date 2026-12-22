@@ -36,6 +36,7 @@ def command(argv=None):
     ):
         parser.error("Expected one Incus instance name")
     allowed = {
+        "all",
         "ssh",
         "ssh_agent",
         "docker",

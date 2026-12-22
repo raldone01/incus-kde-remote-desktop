@@ -12,10 +12,3 @@
   retries: "{{ download_retries }}"
   delay: "{{ download_delay }}"
   tags: packages
-
-- name: Upgrade installed RPMs on request
-  ansible.builtin.dnf5:
-    name: '*'
-    state: latest
-    update_cache: true
-  tags: [never, upgrade]
