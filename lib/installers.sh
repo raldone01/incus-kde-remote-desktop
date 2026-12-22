@@ -240,7 +240,8 @@ install_nvm() {
     cat <<'NVM_EOF'
 set -euo pipefail
 export NVM_DIR="$HOME/.nvm"
-NVM_TAG="$(git ls-remote --tags --sort=-v:refname https://github.com/nvm-sh/nvm.git 'v*' | awk -F/ '!/\^\{\}$/ {print $NF; exit}')"
+# Drain the tag list so git does not receive SIGPIPE under pipefail.
+NVM_TAG="$(git ls-remote --refs --tags --sort=-v:refname https://github.com/nvm-sh/nvm.git 'v*' | awk -F/ 'NR == 1 {print $NF}')"
 if [[ -z "$NVM_TAG" ]]; then
   echo "ERROR: Failed to discover latest nvm release tag from GitHub." >&2
   exit 1

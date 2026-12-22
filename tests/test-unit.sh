@@ -585,6 +585,7 @@ assert_package "netstat comes from the Fedora net-tools RPM" dev "net-tools"
 assert_package "nodejs package included in dev tools" dev "nodejs"
 assert_package "nodejs-npm package included in dev tools" dev "nodejs-npm"
 assert_contains "install_nvm function present" "$SCRIPT_TEXT" "install_nvm()"
+assert_contains "nvm selects the newest tag without closing the Git pipe early" "$SCRIPT_TEXT" 'NR == 1 {print $NF}'
 assert_contains "install_nvm installs default Node.js LTS via nvm" "$SCRIPT_TEXT" "nvm install --lts && nvm alias default 'lts/*' && nvm use default"
 assert_contains "nvm profile.d hook installed for shells" "$SCRIPT_TEXT" "/etc/profile.d/nvm.sh"
 assert_contains "nvm environment.d config exposes current-bin for graphical sessions" "$SCRIPT_TEXT" 'PATH=${HOME}/.nvm/current-bin:${HOME}/.npm-global/bin:${PATH}'
