@@ -602,7 +602,9 @@ assert_contains "kpipewire-vulkan workaround function present" "$SCRIPT_TEXT" "a
 assert_contains "kpipewire-vulkan source resolver present" "$SCRIPT_TEXT" "resolve_kpipewire_vulkan_source()"
 assert_contains "kpipewire-vulkan workaround points to raldone01/kpipewire" "$SCRIPT_TEXT" "https://github.com/raldone01/kpipewire.git"
 assert_contains "kpipewire-vulkan defaults to vulkan-video-encoding-upstream branch" "$SCRIPT_TEXT" 'KPIPEWIRE_VULKAN_BRANCH:-vulkan-video-encoding-upstream'
-assert_contains "kpipewire-vulkan builds local FFmpeg from upstream git" "$SCRIPT_TEXT" "https://code.ffmpeg.org/FFmpeg/FFmpeg.git"
+assert_contains "FFmpeg uses the Vulkan fix fork" "$SCRIPT_TEXT" "https://code.ffmpeg.org/raldone01/FFmpeg.git"
+assert_contains "FFmpeg defaults to the scale_vulkan fix" "$SCRIPT_TEXT" 'KPIPEWIRE_VULKAN_FFMPEG_BRANCH:-fix/scale-vulkan-output-size'
+assert_contains "FFmpeg clone selects the requested branch" "$SCRIPT_TEXT" '--branch "$KPIPEWIRE_VULKAN_FFMPEG_BRANCH" -- "$KPIPEWIRE_VULKAN_FFMPEG_REPO"'
 assert_contains "kpipewire-vulkan enables Vulkan, VA-API, libdrm, x264, openh264 in FFmpeg-git" "$SCRIPT_TEXT" "--enable-libopenh264"
 assert_contains "kpipewire-vulkan installs real SPIR-V compiler tools for scale_vulkan" "$SCRIPT_TEXT" "glslang glslc spirv-headers-devel"
 assert_contains "kpipewire-vulkan installs real openh264-devel and x264-devel" "$SCRIPT_TEXT" "x264-devel openh264 openh264-devel"
