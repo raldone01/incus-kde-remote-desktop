@@ -43,6 +43,13 @@
           nvidia: "{{ lookup('env', 'NVIDIA_ENABLED') | bool }}"
           kpipewire_vulkan: "{{ lookup('env', 'WORKAROUND_KPIPEWIRE_VULKAN') | bool }}"
 
+    - name: Record an explicit temporary filesystem size
+      ansible.builtin.set_fact:
+        desktop: "{{ desktop | combine({'tmpfs_size_mib': tmpfs_size | int}) }}"
+      vars:
+        tmpfs_size: "{{ lookup('env', 'TMPFS_SIZE_MIB') }}"
+      when: tmpfs_size != ''
+
     - name: Validate resolved settings before installing packages
       ansible.builtin.set_fact:
         desktop: "{{ desktop | desktop_validate }}"

@@ -165,6 +165,7 @@ incus exec fedora-kde-rdp -- dnf upgrade --refresh -y code
 | `-l, --listen-address` | `LISTEN_ADDRESS` | `0.0.0.0` | Host bind address for optional host proxy devices |
 | `--cpu <limit>` | `CPU_LIMIT` | *(unlimited)* | Incus CPU limit (`limits.cpu`), e.g. `4`, `0-3`, or `0,2-3` |
 | `--memory <limit>` | `MEMORY_LIMIT` | *(unlimited)* | Incus memory limit (`limits.memory`), e.g. `8GiB`, `4096MiB`, or `50%` |
+| `--tmpfs-size <size>` | `TMPFS_SIZE` | `auto` | Guest `/tmp` size. Use `auto` (RAM/8), a positive whole number of MiB or GiB, or `unlimited` |
 | `--memlock <limit>` | `MEMLOCK_LIMIT` | *(container default)* | Incus kernel memlock limit (`limits.kernel.memlock`): bytes (e.g. `214748364800`), size with unit (e.g. `200GiB`, converted to bytes), `unlimited`, or `soft:hard` |
 | `--storage <size>` | `STORAGE_LIMIT` | *(unlimited)* | Incus root disk storage quota (`root size`), e.g. `40GiB` or `100GB` |
 | `--egress-only` / `--no-egress-only` | `EGRESS_ONLY=true\|false` | `false` | Attach / skip a host-enforced Incus Network ACL (`egress-public-only`) blocking egress to private/non-public IPv4 & IPv6 ranges while allowing public internet egress and inbound SSH/RDP |
@@ -251,6 +252,17 @@ of the RAM visible inside the guest, rounded down to whole MiB (minimum 1 MiB).
 An 8 GiB guest gets a 1 GiB ceiling. This does not reserve RAM.
 The limit persists across reboots. Run an update after changing the Incus
 memory limit to recalculate it.
+
+Choose a size during creation with `--tmpfs-size`. For example,
+
+```bash
+./setup-fedora-kde-rdp.sh -n work -u alice --tmpfs-size 2GiB
+./setup-fedora-kde-rdp.sh -n build -u alice --tmpfs-size unlimited
+```
+
+The launcher records these choices in the guest manifest as `2048` and `0`
+respectively. Omitting the flag or passing `--tmpfs-size auto` leaves the
+field absent so updates can recalculate the limit.
 
 To override the default, add `"tmpfs_size_mib": 512` to the JSON object in
 `/etc/incus-kde.json` inside the guest. Remove that field to restore automatic

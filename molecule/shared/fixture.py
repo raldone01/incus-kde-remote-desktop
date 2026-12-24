@@ -44,6 +44,8 @@ def provision(directory, full=False):
         str(key) + ".pub",
         "-s",
         "1.5",
+        "--tmpfs-size",
+        "2GiB" if full else "auto",
         "--no-workaround-kpipewire-vulkan",
     ]
     if full:

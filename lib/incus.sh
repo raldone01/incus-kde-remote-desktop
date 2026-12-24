@@ -26,6 +26,7 @@ GPU_SPEC="${GPU_SPEC:-all}"
 VAAPI_SPEC="${VAAPI_SPEC:-auto}"
 CPU_LIMIT="${CPU_LIMIT:-}"
 MEMORY_LIMIT="${MEMORY_LIMIT:-}"
+TMPFS_SIZE="${TMPFS_SIZE:-auto}"
 MEMLOCK_LIMIT="${MEMLOCK_LIMIT:-}"
 RESOLVED_MEMLOCK_LIMIT=""
 STORAGE_LIMIT="${STORAGE_LIMIT:-}"
@@ -100,6 +101,7 @@ Options:
   -l, --listen-address <addr>     Host bind address for optional host proxies (default: ${LISTEN_ADDRESS})
       --cpu <limit>               Incus CPU limit (e.g. 4, 0-3, 0,2-3; default: unlimited)
       --memory <limit>            Incus memory limit (e.g. 8GiB, 4096MiB, 50%; default: unlimited)
+      --tmpfs-size <size>         Guest /tmp limit: auto (RAM/8), 512MiB, 2GiB, or unlimited
       --memlock <limit>           Incus kernel memlock limit (limits.kernel.memlock): bytes
                                   (e.g. 214748364800), size with unit (e.g. 200GiB), unlimited,
                                   or soft:hard (default: container default)
@@ -173,7 +175,7 @@ Options:
 Environment variables:
   CONTAINER_NAME, USERNAME, RESOLUTION, SCALE, PROXY_RDP_HOST_PORT,
   PROXY_SSH_HOST_PORT, LISTEN_ADDRESS, FEDORA_VERSION, GPU_SPEC, VAAPI_SPEC,
-  CPU_LIMIT, MEMORY_LIMIT, MEMLOCK_LIMIT, STORAGE_LIMIT, EGRESS_ONLY,
+  CPU_LIMIT, MEMORY_LIMIT, TMPFS_SIZE, MEMLOCK_LIMIT, STORAGE_LIMIT, EGRESS_ONLY,
   EGRESS_ONLY_ACL_NAME, HOST_TIMEZONE, RPM_CACHE, RPM_CACHE_DIR, DOWNLOAD_RETRIES,
   DOWNLOAD_RETRY_DELAY, INSTALL_DOCKER, INSTALL_CUDA, INSTALL_DEV_TOOLS,
   INSTALL_VSCODE, INSTALL_ANTIGRAVITY, INSTALL_BROWSERS, INSTALL_NONFREE_FFMPEG,
@@ -1084,6 +1086,11 @@ parse_args() {
         MEMORY_LIMIT="$2"
         shift 2
         ;;
+      --tmpfs-size)
+        [[ $# -ge 2 && -n "$2" ]] || err "Missing value for $1"
+        TMPFS_SIZE="$2"
+        shift 2
+        ;;
       --memlock)
         [[ $# -ge 2 ]] || err "Missing value for $1"
         MEMLOCK_LIMIT="$2"
@@ -1388,6 +1395,20 @@ validate_inputs() {
     fi
   fi
 
+  # An absent manifest field selects automatic sizing. Zero explicitly uncaps /tmp.
+  case "${TMPFS_SIZE,,}" in
+    auto) TMPFS_SIZE_MIB="" ;;
+    unlimited) TMPFS_SIZE_MIB=0 ;;
+    *)
+      [[ "${TMPFS_SIZE,,}" =~ ^([1-9][0-9]{0,8})(mib|gib)$ ]] ||
+        err "Invalid --tmpfs-size '$TMPFS_SIZE'. Use auto, a whole size such as 512MiB or 2GiB, or unlimited."
+      TMPFS_SIZE_MIB="${BASH_REMATCH[1]}"
+      if [[ "${BASH_REMATCH[2]}" == gib ]]; then
+        TMPFS_SIZE_MIB=$((TMPFS_SIZE_MIB * 1024))
+      fi
+      ;;
+  esac
+
   if [[ -n "$MEMORY_LIMIT" ]]; then
     [[ "$MEMORY_LIMIT" =~ ^([1-9][0-9]*([KkMmGgTtPpEe][iI]?[Bb])|[1-9][0-9]?%|100%)$ ]] ||
       err "Invalid --memory '$MEMORY_LIMIT'. Use a size with unit (e.g. 8GiB, 4096MiB) or percentage (e.g. 50%)."
@@ -1566,6 +1587,7 @@ print_resolved_command() {
   done
   cmd+=(--resolution "$RESOLUTION")
   cmd+=(--scale "$SCALE")
+  cmd+=(--tmpfs-size "$TMPFS_SIZE")
   if [[ -n "$PROXY_RDP_HOST_PORT" ]]; then
     cmd+=(--proxy-rdp-host-port "$PROXY_RDP_HOST_PORT")
   fi
@@ -1887,7 +1909,7 @@ main() {
   enable_rpm_cache_in_container "$CONTAINER_NAME"
 
   # Incus-specific source selection is complete. Ansible owns the guest.
-  export CONTAINER_NAME USERNAME FEDORA_VERSION WIDTH HEIGHT SCALE
+  export CONTAINER_NAME USERNAME FEDORA_VERSION WIDTH HEIGHT SCALE TMPFS_SIZE_MIB
   export INSTALL_DOCKER INSTALL_DEV_TOOLS INSTALL_CUDA INSTALL_BROWSERS INSTALL_VSCODE
   export INSTALL_ANTIGRAVITY INSTALL_NONFREE_FFMPEG NVIDIA_ENABLED WORKAROUND_KPIPEWIRE_VULKAN
   export VAAPI_ENABLED VAAPI_AMD VAAPI_INTEL VAAPI_NVIDIA VAAPI_SUMMARY
@@ -1992,7 +2014,7 @@ Fedora KDE Plasma Wayland RDP container is ready!
   Resolution     : ${WIDTH}x${HEIGHT} (scale ${SCALE}) + dynamic RDP resize
   RDP service    : container:3389 (host proxy: ${RDP_PROXY_SUMMARY})
   SSH service    : container:22   (host proxy: ${SSH_PROXY_SUMMARY})
-  Resource limits: cpu=${CPU_LIMIT:-unlimited}, memory=${MEMORY_LIMIT:-unlimited}, memlock=${RESOLVED_MEMLOCK_LIMIT:-default}, storage=${STORAGE_LIMIT:-unlimited}
+  Resource limits: cpu=${CPU_LIMIT:-unlimited}, memory=${MEMORY_LIMIT:-unlimited}, /tmp=${TMPFS_SIZE}, memlock=${RESOLVED_MEMLOCK_LIMIT:-default}, storage=${STORAGE_LIMIT:-unlimited}
   Network egress : $([[ "$EGRESS_ONLY" == true ]] && printf 'public-only (ACL: %s)' "$EGRESS_ONLY_ACL_NAME" || printf 'unrestricted')
   GPU devices    : ${#RESOLVED_GPU_DEVICES[@]} attached (NVIDIA runtime: ${NVIDIA_ENABLED})
   VA-API         : ${VAAPI_SUMMARY}

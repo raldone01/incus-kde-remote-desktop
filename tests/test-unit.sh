@@ -59,6 +59,7 @@ assert_contains "--help documents --kpipewire-vulkan-branch" "$HELP_OUT" "--kpip
 assert_contains "--help documents --kpipewire-vulkan-path" "$HELP_OUT" "--kpipewire-vulkan-path"
 assert_contains "--help documents --print-command" "$HELP_OUT" "--print-command"
 assert_contains "--help documents --cpu" "$HELP_OUT" "--cpu"
+assert_contains "--help documents --tmpfs-size" "$HELP_OUT" "--tmpfs-size"
 assert_contains "--help documents --memory" "$HELP_OUT" "--memory"
 assert_contains "--help documents --memlock" "$HELP_OUT" "--memlock"
 assert_contains "--help documents --storage" "$HELP_OUT" "--storage"
@@ -320,6 +321,27 @@ assert_fails "validate_inputs rejects out-of-range SSH proxy port" \
   run_sourced 'parse_args --proxy-ssh-host-port 0; validate_inputs'
 assert_fails "validate_inputs rejects identical RDP and SSH proxy ports" \
   run_sourced 'parse_args --proxy-rdp-host-port 3389 --proxy-ssh-host-port 3389; validate_inputs'
+assert_eq "omitting tmpfs size defaults to automatic sizing" "" \
+  "$(
+    unset TMPFS_SIZE
+    run_sourced 'parse_args; validate_inputs; printf %s "$TMPFS_SIZE_MIB"'
+  )"
+assert_eq "automatic tmpfs size leaves the manifest override unset" "" \
+  "$(run_sourced 'parse_args --tmpfs-size auto; validate_inputs; printf %s "$TMPFS_SIZE_MIB"')"
+assert_eq "tmpfs GiB is stored in MiB" "2048" \
+  "$(run_sourced 'parse_args --tmpfs-size 2GiB; validate_inputs; printf %s "$TMPFS_SIZE_MIB"')"
+assert_eq "tmpfs MiB is stored directly" "512" \
+  "$(run_sourced 'parse_args --tmpfs-size 512MiB; validate_inputs; printf %s "$TMPFS_SIZE_MIB"')"
+assert_eq "unlimited tmpfs is an explicit zero" "0" \
+  "$(run_sourced 'parse_args --tmpfs-size unlimited; validate_inputs; printf %s "$TMPFS_SIZE_MIB"')"
+assert_contains "resolved command preserves tmpfs override" \
+  "$("$SETUP_SCRIPT" --print-command --no-gpu --tmpfs-size 2GiB)" "--tmpfs-size 2GiB"
+assert_fails "reject missing tmpfs size" run_sourced 'parse_args --tmpfs-size'
+for invalid_size in 0 0GiB -1MiB 2GB 1.5GiB 50% 12345678901234567890GiB; do
+  assert_fails "reject invalid tmpfs size $invalid_size" \
+    run_sourced "parse_args --tmpfs-size $invalid_size; validate_inputs"
+done
+
 assert_succeeds "validate_inputs accepts valid CPU, memory, memlock, and storage limits" \
   run_sourced 'parse_args --cpu 4 --memory 8GiB --memlock 214748364800 --storage 40GiB; validate_inputs'
 assert_succeeds "validate_inputs accepts CPU pin range and percentage memory limit" \

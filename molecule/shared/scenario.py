@@ -227,7 +227,11 @@ if __name__ == "__main__":
         desktop()
     elif scenario == "vulkan":
         vulkan()
-    if scenario in ("default", "minimal"):
+    if scenario == "default":
+        assert json.loads(guest("cat " + manifest))["tmpfs_size_mib"] == 2048
+        assert int(guest("findmnt -bn -M /tmp -o SIZE")) == 2 * 1024**3
+    elif scenario == "minimal":
+        assert "tmpfs_size_mib" not in json.loads(guest("cat " + manifest))
         ram_kib = int(guest("awk '/^MemTotal:/ {print $2}' /proc/meminfo"))
         assert int(guest("findmnt -bn -M /tmp -o SIZE")) == max(1, ram_kib // 8192) * 1024**2
     assert guest("stat -c %u:%a " + manifest) == "0:600"
