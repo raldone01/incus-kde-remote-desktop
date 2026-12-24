@@ -43,6 +43,7 @@ def command(argv=None):
         "policy",
         "environment",
         "packages",
+        "tmpfs",
         "krdp",
         "upgrade",
         "vulkan",

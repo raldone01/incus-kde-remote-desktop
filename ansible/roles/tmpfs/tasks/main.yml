@@ -1,0 +1,57 @@
+- name: Inspect the guest temporary filesystem
+  ansible.builtin.command: findmnt --mountpoint /tmp --noheadings --bytes --output FSTYPE,SIZE,USED,OPTIONS
+  register: tmpfs_mount
+  check_mode: false
+  changed_when: false
+  failed_when: tmpfs_mount.rc not in [0, 1]
+
+- name: Limit the existing tmpfs without replacing other filesystems
+  when: tmpfs_mount.stdout.split() | first | default('') == 'tmpfs'
+  vars:
+    tmpfs_limit: "{{ desktop.tmpfs_size_mib | default([1, tmpfs_memory.stdout | int // 8192] | max) }}"
+    tmpfs_bytes: "{{ tmpfs_limit | int * 1048576 }}"
+    tmpfs_options: "{{ tmpfs_mount.stdout.split()[3].split(',') }}"
+  block:
+    - name: Read RAM visible to the container in KiB
+      ansible.builtin.command: >-
+        awk '/^MemTotal:/ {print $2}' /proc/meminfo
+      register: tmpfs_memory
+      check_mode: false
+      changed_when: false
+      failed_when: tmpfs_memory.rc != 0 or tmpfs_memory.stdout | int <= 0
+
+    - name: Protect existing temporary files
+      ansible.builtin.assert:
+        that: tmpfs_mount.stdout.split()[2] | int <= tmpfs_bytes | int
+        fail_msg: "/tmp already uses more than {{ tmpfs_limit }} MiB. Free space or raise tmpfs_size_mib before updating."
+
+    - name: Prepare the systemd mount override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/tmp.mount.d
+        state: directory
+        mode: '0755'
+
+    - name: Persist the guest-specific limit for subsequent boots
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/tmp.mount.d/90-incus-kde.conf
+        mode: '0644'
+        content: |
+          [Mount]
+          Options=mode=1777,strictatime,nosuid,nodev,{{ 'noexec,' if 'noexec' in tmpfs_options else '' }}size={{ tmpfs_limit }}M,nr_inodes=1m
+      notify: Reload the mount definition without restarting tmp.mount
+
+    # Fedora owns /tmp through tmp.mount, without an fstab entry. Never unmount it.
+    - name: Resize the active filesystem in place  # noqa: command-instead-of-module
+      ansible.builtin.command: "mount -o remount,size={{ tmpfs_limit }}M /tmp"
+      when:
+        - tmpfs_mount.stdout.split()[1] | int != tmpfs_bytes | int
+        - not ansible_check_mode
+      changed_when: true
+
+    - name: Preview the live resize
+      ansible.builtin.debug:
+        msg: "Would resize /tmp to {{ tmpfs_limit }} MiB"
+      when:
+        - tmpfs_mount.stdout.split()[1] | int != tmpfs_bytes | int
+        - ansible_check_mode
+      changed_when: true

@@ -17,7 +17,7 @@ FIELDS = {*FLAGS, "user", "width", "height", "scale", "schema"}
 
 
 def validate(cfg):
-    if not isinstance(cfg, dict) or set(cfg) != FIELDS:
+    if not isinstance(cfg, dict) or set(cfg) - {"tmpfs_size_mib"} != FIELDS:
         raise ValueError("Unexpected manifest fields or missing settings")
     if (
         not isinstance(cfg["schema"], int)
@@ -31,6 +31,10 @@ def validate(cfg):
         or not re.fullmatch("[a-z_][a-z0-9_-]{0,31}", cfg["user"])
     ):
         raise ValueError("Invalid user")
+    if "tmpfs_size_mib" in cfg:
+        size = cfg["tmpfs_size_mib"]
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            raise ValueError("tmpfs_size_mib must be a positive integer")
     for key in FLAGS:
         if type(cfg[key]) is not bool:
             raise ValueError(f"{key} must be true or false")

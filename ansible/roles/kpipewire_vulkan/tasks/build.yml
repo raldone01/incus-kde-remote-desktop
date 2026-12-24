@@ -72,6 +72,9 @@
       ansible.builtin.script:
         cmd: "build.sh {{ source_dir | quote }}"
         executable: /bin/bash
+      # Keep the large compiler workspace off the guest's limited /tmp.
+      environment:
+        TMPDIR: /var/tmp
       vars:
         source_dir: >-
           {{ '/var/cache/incus-kde/local-' ~ kpipewire_vulkan_local_signature

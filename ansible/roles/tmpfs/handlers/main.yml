@@ -1,0 +1,3 @@
+- name: Reload the mount definition without restarting tmp.mount
+  ansible.builtin.systemd_service:
+    daemon_reload: true

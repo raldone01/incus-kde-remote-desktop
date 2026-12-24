@@ -33,6 +33,15 @@ class MigrationTests(unittest.TestCase):
                 desktop.infer(self.obs, override)
         self.assertEqual(desktop.infer(self.obs, {"user": "alice"})["user"], "alice")
 
+    def test_optional_tmpfs_limit(self):
+        self.assertNotIn("tmpfs_size_mib", desktop.infer(self.obs, {}))
+        overrides = manage.settings(["tmpfs_size_mib=512"])
+        self.assertEqual(desktop.infer(self.obs, overrides)["tmpfs_size_mib"], 512)
+        for size in (0, -1, True, 1.5, "512", None):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                desktop.infer(self.obs, {"tmpfs_size_mib": size})
+        self.assertIn("tmpfs", manage.command(["--update", "desk", "--tags", "tmpfs"]))
+
     def test_untrusted_manifest(self):
         cfg = desktop.infer(self.obs, {})
         for key, bad in (

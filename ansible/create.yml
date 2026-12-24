@@ -49,6 +49,7 @@
 
   roles:
     - fedora
+    - {role: tmpfs, tags: tmpfs}
     - docker
     - bootstrap
     - applications

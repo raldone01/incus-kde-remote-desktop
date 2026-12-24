@@ -83,7 +83,7 @@ Maintenance (run separately):
   $0 --inspect NAME [--set KEY=VALUE]   Preview legacy guest settings
   $0 --adopt NAME [--set KEY=VALUE]     Record settings without applying changes
   $0 --update NAME | --update-all       Apply Ansible [--check] [--diff] [--tags TAGS]
-  Tags: packages, ssh, ssh_agent, krdp, policy, environment, docker, vulkan
+  Tags: packages, tmpfs, ssh, ssh_agent, krdp, policy, environment, docker, vulkan
         upgrade (RPM upgrades only), all,upgrade (maintenance plus upgrades)
   $0 --update-antigravity CONTAINER [USERNAME]   Refresh the app and CLI in a running container
 

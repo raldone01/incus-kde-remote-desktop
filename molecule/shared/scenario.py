@@ -74,12 +74,16 @@ def drift(prepare):
     files = f"{session} {policy} {sshd}"
     if prepare:
         state.write_text(guest("sha256sum " + files))
+        guest(f"""sed -i '1s/{{/{{"tmpfs_size_mib": 384,/' {manifest}
+            echo preserved >/tmp/resize-marker""")
+        before = guest("findmnt -bn -M /tmp -o SIZE")
         guest(f"""sed -i s/RestartSec=3/RestartSec=7/ {session}
             rm {policy} {sshd}
             rpm -e kcharselect
             {agent} disable --now ssh-agent.socket
             {agent} stop ssh-agent.service""")
         preview = cli("--update", primary, "--check", "--diff")
+        assert guest("findmnt -bn -M /tmp -o SIZE") == before
         for token in [
             "RestartSec=7",
             "RestartSec=3",
@@ -96,6 +100,8 @@ def drift(prepare):
             test "$(rpm -q kcharselect --quiet || echo missing)" = missing""")
     else:
         assert guest("sha256sum " + files) == state.read_text()
+        assert guest("cat /tmp/resize-marker") == "preserved"
+        assert int(guest("findmnt -bn -M /tmp -o SIZE")) == 384 * 1024**2
         guest(
             f"rpm -q kcharselect; {agent} is-active ssh-agent.socket; {agent} is-enabled ssh-agent.socket"
         )
@@ -217,6 +223,9 @@ if __name__ == "__main__":
         desktop()
     elif scenario == "vulkan":
         vulkan()
+    if scenario in ("default", "minimal"):
+        ram_kib = int(guest("awk '/^MemTotal:/ {print $2}' /proc/meminfo"))
+        assert int(guest("findmnt -bn -M /tmp -o SIZE")) == max(1, ram_kib // 8192) * 1024**2
     assert guest("stat -c %u:%a " + manifest) == "0:600"
     guest("test ! -e /etc/dnf/libdnf5.conf.d/99-rpm-cache.conf")
     assert "rpm-cache" not in incus("config", "device", "list", primary)

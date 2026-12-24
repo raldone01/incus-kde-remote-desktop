@@ -244,6 +244,29 @@ Use JSON booleans. Review package guesses, especially if you added or removed
 software manually. Scale records the initial or observed setting. Updates
 leave the user's live scale and KWin output preferences alone.
 
+### Limit temporary storage
+
+New desktops and normal updates limit a tmpfs mounted at `/tmp` to one eighth
+of the RAM visible inside the guest, rounded down to whole MiB (minimum 1 MiB).
+An 8 GiB guest gets a 1 GiB ceiling. This does not reserve RAM.
+The limit persists across reboots. Run an update after changing the Incus
+memory limit to recalculate it.
+
+To override the default, add `"tmpfs_size_mib": 512` to the JSON object in
+`/etc/incus-kde.json` inside the guest. Remove that field to restore automatic
+sizing. Existing manifests need no edits. For adoption, use
+`--set tmpfs_size_mib=512`.
+
+```bash
+./setup-fedora-kde-rdp.sh --update work-4k --tags tmpfs --check --diff
+./setup-fedora-kde-rdp.sh --update work-4k --tags tmpfs
+incus exec work-4k -- df -h /tmp
+```
+
+The role resizes the live mount without clearing files. If current use exceeds
+the target, free space or increase the override and retry. Disk-backed
+temporary directories and other filesystem types are left alone.
+
 ### Preview and apply
 
 ```bash

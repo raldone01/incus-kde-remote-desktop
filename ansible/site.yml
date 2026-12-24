@@ -7,6 +7,7 @@
   roles:
     - {role: configuration, tags: always}
     - fedora
+    - {role: tmpfs, tags: tmpfs}
     - {role: upgrade, tags: [never, upgrade]}
     - docker
     - applications
