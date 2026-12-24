@@ -33,8 +33,8 @@ def validate(cfg):
         raise ValueError("Invalid user")
     if "tmpfs_size_mib" in cfg:
         size = cfg["tmpfs_size_mib"]
-        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
-            raise ValueError("tmpfs_size_mib must be a positive integer")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ValueError("tmpfs_size_mib must be a nonnegative integer (0 means unlimited)")
     for key in FLAGS:
         if type(cfg[key]) is not bool:
             raise ValueError(f"{key} must be true or false")

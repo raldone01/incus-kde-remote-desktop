@@ -37,7 +37,9 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn("tmpfs_size_mib", desktop.infer(self.obs, {}))
         overrides = manage.settings(["tmpfs_size_mib=512"])
         self.assertEqual(desktop.infer(self.obs, overrides)["tmpfs_size_mib"], 512)
-        for size in (0, -1, True, 1.5, "512", None):
+        unlimited = manage.settings(["tmpfs_size_mib=0"])
+        self.assertEqual(desktop.infer(self.obs, unlimited)["tmpfs_size_mib"], 0)
+        for size in (-1, True, False, 1.5, "512", None):
             with self.subTest(size=size), self.assertRaises(ValueError):
                 desktop.infer(self.obs, {"tmpfs_size_mib": size})
         self.assertIn("tmpfs", manage.command(["--update", "desk", "--tags", "tmpfs"]))

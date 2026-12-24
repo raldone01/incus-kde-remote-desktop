@@ -263,7 +263,14 @@ sizing. Existing manifests need no edits. For adoption, use
 incus exec work-4k -- df -h /tmp
 ```
 
-The role resizes the live mount without clearing files. If current use exceeds
+Set `"tmpfs_size_mib": 0` for unlimited space on the tmpfs, or use
+`--set tmpfs_size_mib=0` during adoption. This removes the filesystem size
+cap immediately. The guest memory and inode limits still apply. To switch
+back to automatic sizing or a fixed limit, update the guest and then restart
+it. Linux needs a fresh mount to re-enable size accounting.
+
+For finite limits the role resizes the live mount without clearing files.
+If current use exceeds
 the target, free space or increase the override and retry. Disk-backed
 temporary directories and other filesystem types are left alone.
 

@@ -10,6 +10,7 @@
   vars:
     tmpfs_limit: "{{ desktop.tmpfs_size_mib | default([1, tmpfs_memory.stdout | int // 8192] | max) }}"
     tmpfs_bytes: "{{ tmpfs_limit | int * 1048576 }}"
+    tmpfs_current_bytes: "{{ tmpfs_mount.stdout.split()[1] | int }}"
     tmpfs_options: "{{ tmpfs_mount.stdout.split()[3].split(',') }}"
   block:
     - name: Read RAM visible to the container in KiB
@@ -22,7 +23,7 @@
 
     - name: Protect existing temporary files
       ansible.builtin.assert:
-        that: tmpfs_mount.stdout.split()[2] | int <= tmpfs_bytes | int
+        that: tmpfs_bytes | int == 0 or tmpfs_mount.stdout.split()[2] | int <= tmpfs_bytes | int
         fail_msg: "/tmp already uses more than {{ tmpfs_limit }} MiB. Free space or raise tmpfs_size_mib before updating."
 
     - name: Prepare the systemd mount override directory
@@ -40,18 +41,24 @@
           Options=mode=1777,strictatime,nosuid,nodev,{{ 'noexec,' if 'noexec' in tmpfs_options else '' }}size={{ tmpfs_limit }}M,nr_inodes=1m
       notify: Reload the mount definition without restarting tmp.mount
 
+    # Linux cannot enable size accounting on an already unlimited tmpfs.
+    - name: Explain when a finite limit requires a fresh mount
+      ansible.builtin.debug:
+        msg: "Restart the guest after applying this update to limit /tmp to {{ tmpfs_limit }} MiB. The live mount remains unlimited."
+      when: tmpfs_current_bytes | int == 0 and tmpfs_bytes | int > 0
+
     # Fedora owns /tmp through tmp.mount, without an fstab entry. Never unmount it.
     - name: Resize the active filesystem in place  # noqa: command-instead-of-module
       ansible.builtin.command: "mount -o remount,size={{ tmpfs_limit }}M /tmp"
       when:
-        - tmpfs_mount.stdout.split()[1] | int != tmpfs_bytes | int
+        - tmpfs_current_bytes | int > 0 and tmpfs_current_bytes | int != tmpfs_bytes | int
         - not ansible_check_mode
       changed_when: true
 
     - name: Preview the live resize
       ansible.builtin.debug:
-        msg: "Would resize /tmp to {{ tmpfs_limit }} MiB"
+        msg: "{{ 'Would remove the /tmp size limit' if tmpfs_limit | int == 0 else 'Would resize /tmp to ' ~ tmpfs_limit ~ ' MiB' }}"
       when:
-        - tmpfs_mount.stdout.split()[1] | int != tmpfs_bytes | int
+        - tmpfs_current_bytes | int > 0 and tmpfs_current_bytes | int != tmpfs_bytes | int
         - ansible_check_mode
       changed_when: true

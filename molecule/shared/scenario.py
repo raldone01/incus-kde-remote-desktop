@@ -116,6 +116,7 @@ def fleet(prepare):
             guest(
                 f"""sed -Ei 's/"width": *[0-9]+/"width": {width}/' {manifest}""", host
             )
+        guest(f"""sed -i '1s/{{/{{"tmpfs_size_mib": 0,/' {manifest}""", "second")
         guest(f"rm {manifest} {override}", "unmanaged")
         guest(f"echo '{{}}' > {manifest}; rm {override}", "invalid")
         result = subprocess.run(
@@ -143,6 +144,9 @@ def fleet(prepare):
         assert names["stopped"] not in live
         assert set(names.values()) - {names["stopped"]} <= live
         guest(f"test ! -e {override}; rm {manifest}", "invalid")
+    else:
+        assert guest("findmnt -bn -M /tmp -o SIZE", "second") == "0"
+        assert int(guest("findmnt -bn -M /tmp -o SIZE", "primary")) > 0
     for host, width in widths.items():
         guest(f"grep -F -- '--width {width} ' {override}", host)
     for host in ["unmanaged", "invalid"]:
